@@ -108,7 +108,7 @@ test('abgewiesene Anmeldungen erscheinen nur namentlich und escaped in der Admin
   assert.doesNotMatch(html, /Schülerin <Test>/);
 });
 
-async function setup(archiveStore = null, cmsStore = null, accountInfo = validInfo, submissionRoot = null, mailConfig = null, sendIssue = undefined, refreshOverride = null, editorImageRoot = null, sendDigest = undefined, photoRoot = null) {
+async function setup(archiveStore = null, cmsStore = null, accountInfo = validInfo, submissionRoot = null, mailConfig = null, sendIssue = undefined, refreshOverride = null, editorImageRoot = null, sendDigest = undefined, photoRoot = null, sendLiveIssue = undefined) {
   let authorized = true;
   const calls = { begin: 0, complete: 0, refresh: 0 };
   const auth = {
@@ -116,7 +116,7 @@ async function setup(archiveStore = null, cmsStore = null, accountInfo = validIn
     async complete() { calls.complete++; return { subject: 'subject', info: accountInfo, accessToken: 'token', expires: Date.now() + 300000 }; },
     async refresh() { calls.refresh++; return refreshOverride ? refreshOverride() : authorized ? accountInfo : { ...accountInfo, 'iserv:groups': [] }; },
   };
-  const app = createApp({ settings, getProvider: async () => auth, archiveStore, cmsStore, submissionRoot, editorImageRoot, photoRoot, mailConfig, sendIssue, sendDigest });
+  const app = createApp({ settings, getProvider: async () => auth, archiveStore, cmsStore, submissionRoot, editorImageRoot, photoRoot, mailConfig, sendIssue, sendDigest, sendLiveIssue });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.address().port}`;
   return { app, base, calls, revoke() { authorized = false; } };
@@ -1197,6 +1197,64 @@ test('Neue Ausgabe sendet im Pilotbetrieb automatisch genau eine Testmail an Mar
     assert.equal(sent.length, 1);
     assert.ok(cms.events.some((event) => event.action === 'issue.mail_test'));
   } finally { await new Promise((resolve) => fixture.app.close(resolve)); }
+});
+
+test('Freigegebener Kollegiumsversand: Veröffentlichen sendet nichts, nur die Redaktion startet den Versand', async () => {
+  const previous = process.env.BBSINFO_COLLEGIUM_SEND_ENABLED;
+  process.env.BBSINFO_COLLEGIUM_SEND_ENABLED = '1';
+  const cms = fakeCmsStore();
+  const tests = [];
+  const live = [];
+  const mailConfig = { password: 'nur-im-Test', issueRecipient: 'staff@school.example', testRecipient: TEST_RECIPIENT, deliveryEnabled: true };
+  const fixture = await setup(null, cms, validInfo, null, mailConfig, async () => { tests.push(1); }, null, null, undefined, null, async (_config, issue) => { live.push(issue.number); });
+  try {
+    const sid = await login(fixture);
+    const editorHtml = await (await request(fixture.base, '/bbsinfo/editor/issues/', { headers: { cookie: sid } })).text();
+    assert.match(editorHtml, /Beim Veröffentlichen wird keine Mail versendet/);
+    assert.doesNotMatch(editorHtml, /Testmail nur an Marc/);
+    const csrf = /name="csrf" value="([a-f0-9]{64})"/.exec(editorHtml)[1];
+    const headers = { cookie: sid, origin: 'https://apps.school.example', 'content-type': 'application/x-www-form-urlencoded' };
+    const publish = await request(fixture.base, '/bbsinfo/editor/issues/create-publish', { method: 'POST', headers, body: new URLSearchParams({ csrf, title: 'Erste echte Ausgabe', body: 'Text' }) });
+    assert.equal(publish.status, 303);
+    assert.equal(publish.headers.get('location'), '/bbsinfo/?mailTest=collegium_ready');
+    assert.deepEqual(tests, []);
+    assert.deepEqual(live, []);
+    assert.ok(!cms.events.some((event) => /^issue\.mail/.test(event.action)));
+    assert.match(await (await request(fixture.base, '/bbsinfo/?mailTest=collegium_ready', { headers: { cookie: sid } })).text(), /Es wurde keine Mail versendet/);
+    const preview = await (await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { headers: { cookie: sid } })).text();
+    assert.ok(preview.includes(`<strong>Empfänger:</strong> ${mailConfig.issueRecipient}`));
+    assert.doesNotMatch(preview, /Testempfänger|Testmail an Marc senden|mail-test/);
+    assert.match(preview, /Ausgabe an Kollegium senden/);
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail-test', { method: 'POST', headers, body: new URLSearchParams({ csrf, confirm: '93' }) })).status, 409);
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { method: 'POST', headers, body: new URLSearchParams({ csrf }) })).status, 400);
+    assert.deepEqual(tests, []);
+    assert.deepEqual(live, []);
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { method: 'POST', headers, body: new URLSearchParams({ csrf, confirm: '93' }) })).status, 303);
+    assert.deepEqual(live, [93]);
+    assert.equal(await cms.issueMailStatus(93), 'sent');
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { method: 'POST', headers, body: new URLSearchParams({ csrf, confirm: '93' }) })).status, 409);
+    assert.deepEqual(live, [93]);
+    assert.deepEqual(tests, []);
+    const settingsHtml = await (await request(fixture.base, '/bbsinfo/editor/settings/?tab=issues', { headers: { cookie: sid } })).text();
+    assert.match(settingsHtml, /Die Redaktion startet den Versand an das Kollegium/);
+  } finally {
+    await new Promise((resolve) => fixture.app.close(resolve));
+    if (previous === undefined) delete process.env.BBSINFO_COLLEGIUM_SEND_ENABLED;
+    else process.env.BBSINFO_COLLEGIUM_SEND_ENABLED = previous;
+  }
+});
+
+test('Redaktionsliste zeigt über die Serverkonfiguration aktive Konten nicht als wartend', () => {
+  const grants = [
+    { email: 'aktiv@school.example', userUuid: uuid, name: 'Gebunden', configured: false },
+    { email: 'konfig@school.example', userUuid: null, name: 'Konfiguriert', configured: true },
+    { email: 'neu@school.example', userUuid: null, name: null, configured: false },
+  ];
+  const html = settingsPage(defaultAppSettings, 'a'.repeat(64), 'editors', [], true, grants);
+  const status = (email) => new RegExp(`${email.replace(/[.@]/g, '\\$&')}</span><span class="meta">([^<]+)<`).exec(html)?.[1];
+  assert.equal(status('aktiv@school.example'), 'Aktiv nach IServ-Anmeldung');
+  assert.equal(status('konfig@school.example'), 'Aktiv über die geschützte Serverkonfiguration');
+  assert.match(html, /<strong>neu@school\.example<\/strong><span class="meta">Wartet auf passende IServ-Anmeldung<\/span>/);
 });
 
 test('Fehlgeschlagene Testmail lässt veröffentlichte Ausgabe bestehen', async () => {

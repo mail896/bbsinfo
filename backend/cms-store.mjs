@@ -315,8 +315,18 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       const email = typeof identity.email === 'string' && /^[a-z0-9._%+-]+@school\.example$/i.test(identity.email) && identity.email.length <= 254 ? identity.email.toLowerCase() : null;
       await pool.query('INSERT INTO iserv_identities (user_uuid, display_name, email) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE display_name = VALUES(display_name), email = VALUES(email), last_seen_at = UTC_TIMESTAMP(6)', [uuid, name, email]);
     },
-    async listEditorGrants() {
-      return pool.query('SELECT g.email, g.user_uuid AS userUuid, p.display_name AS name FROM editor_grants g LEFT JOIN iserv_identities p ON p.user_uuid = g.user_uuid ORDER BY g.email');
+    async listEditorGrants(configuredUuids = []) {
+      const grants = await pool.query('SELECT g.email, g.user_uuid AS userUuid, p.display_name AS name FROM editor_grants g LEFT JOIN iserv_identities p ON p.user_uuid = g.user_uuid ORDER BY g.email');
+      // An account that is already an editor through the protected server configuration never
+      // reaches the pending-grant binding at login, so its list entry would stay "waiting" forever.
+      const uuids = [...new Set(configuredUuids)].filter((uuid) => UUID.test(uuid));
+      if (!uuids.length || !grants.some((grant) => !grant.userUuid)) return grants.map((grant) => ({ ...grant, configured: false }));
+      const known = await pool.query(`SELECT LOWER(email) AS email, display_name AS name FROM iserv_identities WHERE email IS NOT NULL AND user_uuid IN (${uuids.map(() => '?').join(',')})`, uuids);
+      const byEmail = new Map(known.map((identity) => [identity.email, identity.name]));
+      return grants.map((grant) => {
+        const configured = !grant.userUuid && byEmail.has(grant.email.toLowerCase());
+        return { ...grant, name: grant.name || (configured ? byEmail.get(grant.email.toLowerCase()) : null), configured };
+      });
     },
     async addEditorGrant(actor, input) {
       const uuid = validActor(actor);

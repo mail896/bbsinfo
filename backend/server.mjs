@@ -175,6 +175,9 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
   }
   const testMailError = (status) => page('Testmailstatus', `<section><h1>${status === 'not_sent' ? 'Testmail nicht gesendet' : 'Testmailstatus unklar'}</h1><p>${status === 'not_sent' ? 'Der erforderliche Auditeintrag konnte nicht gespeichert werden. Es wurde keine Testmail versendet.' : 'Bitte zuerst Marcs Postfach prüfen, bevor die Testmail erneut gesendet wird.'}</p></section>`);
   async function pilotIssueMail(number, actor) {
+    // With the collegium distribution released, publishing sends nothing: the editors start the
+    // collegium mail themselves with an explicit confirmation, and there is no test copy to Marc.
+    if (colleagueDeliveryEnabled(mailConfig)) return 'collegium_ready';
     if (!mailConfig?.password || mailConfig.testRecipient !== TEST_RECIPIENT) return 'unavailable';
     try {
       const [issue, appSettings] = await Promise.all([cmsStore.getPublishedIssue(number), cmsStore.getAppSettings()]);
@@ -547,10 +550,10 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
             if (!trashPageNumber) return send(400, page('Ungültige Seite', '<section><h1>Ungültige Seite</h1></section>'));
             if (!['issues', 'updates', 'templates', 'editors', 'trash'].includes(tab)) return send(400, page('Ungültige Ansicht', '<section><h1>Ungültige Ansicht</h1></section>'));
             if (tab === 'editors' && !identity.auditOwner) return denyProtectedAccess(identity, 'editor');
-            const [appSettings, templates, editorGrants, trash] = await Promise.all([cmsStore.getAppSettings(), tab === 'templates' ? cmsStore.listTemplates() : Promise.resolve([]), tab === 'editors' ? cmsStore.listEditorGrants() : Promise.resolve([]), tab === 'trash' ? cmsStore.listTrash(identity.uuid, true, trashPageNumber) : Promise.resolve(null)]);
+            const [appSettings, templates, editorGrants, trash] = await Promise.all([cmsStore.getAppSettings(), tab === 'templates' ? cmsStore.listTemplates() : Promise.resolve([]), tab === 'editors' ? cmsStore.listEditorGrants(config.editorUuids) : Promise.resolve([]), tab === 'trash' ? cmsStore.listTrash(identity.uuid, true, trashPageNumber) : Promise.resolve(null)]);
             if (trash && trashPageNumber > 1 && ![trash.updates, trash.issues, trash.contributions, trash.submissions].some((rows) => rows.length)) return send(404, page('Seite nicht gefunden', '<section><h1>Seite nicht gefunden</h1></section>'));
             if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'page.view', 'page', 'editor.settings');
-            return send(200, settingsPage(appSettings, session.csrf, tab, templates, identity.auditOwner, editorGrants, trash));
+            return send(200, settingsPage(appSettings, session.csrf, tab, templates, identity.auditOwner, editorGrants, trash, colleagueDeliveryEnabled(mailConfig)));
           }
           if (path === `${base}trash/`) {
             const trashPageNumber = contentPageNumber(url, 'page');
@@ -585,7 +588,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
             const [drafts, updates, publishedIssues, submissions, templates, contributions] = await Promise.all([cmsStore.listContentPage('issueDrafts', draftPage), issueSourceGroups('updates'), cmsStore.listContentPage('issues', publishedPage), issueSourceGroups('submissions'), cmsStore.listTemplates(true), issueSourceGroups('contributions')]);
             if ((draftPage > 1 && !drafts.items.length) || (publishedPage > 1 && !publishedIssues.items.length)) return send(404, page('Seite nicht gefunden', '<section><h1>Seite nicht gefunden</h1></section>'));
             if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'page.view', 'page', 'editor.issues');
-            return send(200, issueEditorPage(drafts.items, updates, publishedIssues.items, submissions, templates, session.csrf, currentSchoolYear(now()), { drafts, published: publishedIssues }, contributions, url.searchParams.get('mailTest')));
+            return send(200, issueEditorPage(drafts.items, updates, publishedIssues.items, submissions, templates, session.csrf, currentSchoolYear(now()), { drafts, published: publishedIssues }, contributions, url.searchParams.get('mailTest'), colleagueDeliveryEnabled(mailConfig)));
           }
           if (issueEditMatch && req.method !== 'POST') {
             if (!identity.editor) return denyProtectedAccess(identity, 'editor.issues');
@@ -833,6 +836,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
             }
             if (issueMailTestMatch) {
               if (form.get('confirm') !== issueMailTestMatch[1]) return send(400, page('Bestätigung fehlt', '<section><h1>Bitte die Testmail ausdrücklich bestätigen.</h1></section>'));
+              if (colleagueDeliveryEnabled(mailConfig)) return send(409, page('Keine Testmail', '<section><h1>Der Kollegiumsversand ist freigegeben. Testmails für Ausgaben sind abgeschaltet.</h1></section>'));
               if (!mailConfig?.password || mailConfig?.testRecipient !== TEST_RECIPIENT) return send(503, page('Mail nicht eingerichtet', '<section><h1>Der Testmailversand ist noch nicht eingerichtet.</h1></section>'));
               const issue = await cmsStore.getPublishedIssue(issueMailTestMatch[1]);
               if (!issue) return send(404, page('Nicht gefunden', '<section><h1>Ausgabe nicht gefunden</h1></section>'));
