@@ -286,3 +286,32 @@ test('Ausgaben-Leseverbindung wird auch bei fehlender Ausgabe und Abfragefehler 
   assert.equal(releaseCount, 2);
   assert.equal(rollbackCount, 1);
 });
+
+test('Redaktionsliste erkennt über die Serverkonfiguration aktive Konten an ihrer IServ-Adresse', async () => {
+  const configured = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const queries = [];
+  const pool = {
+    async query(sql, params) {
+      queries.push({ sql, params });
+      if (sql.startsWith('SELECT g.email')) return [
+        { email: 'gebunden@school.example', userUuid: actor, name: 'Gebunden' },
+        { email: 'konfig@school.example', userUuid: null, name: null },
+        { email: 'offen@school.example', userUuid: null, name: null },
+      ];
+      if (sql.startsWith('SELECT LOWER(email)')) return [{ email: 'konfig@school.example', name: 'Konfiguriert' }];
+      throw new Error(`Unerwartete Abfrage: ${sql}`);
+    },
+  };
+  const store = createCmsStore(pool);
+  const grants = await store.listEditorGrants([configured, 'keine-uuid']);
+  assert.deepEqual(grants.map(({ email, configured: isConfigured, name }) => [email, isConfigured, name]), [
+    ['gebunden@school.example', false, 'Gebunden'],
+    ['konfig@school.example', true, 'Konfiguriert'],
+    ['offen@school.example', false, null],
+  ]);
+  assert.deepEqual(queries[1].params, [configured]);
+  assert.match(queries[1].sql, /user_uuid IN \(\?\)/);
+  queries.length = 0;
+  assert.ok((await store.listEditorGrants([])).every((grant) => grant.configured === false));
+  assert.equal(queries.length, 1);
+});
