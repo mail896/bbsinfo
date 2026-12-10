@@ -84,7 +84,7 @@ export function landing(message = '') {
 }
 
 function publicationMailNotice(status) {
-  if (status === 'collegium_ready') return '<p class="mail-status" role="status">Ausgabe veröffentlicht. Es wurde keine Mail versendet. Den Versand an das Kollegium startet die Redaktion bei der Ausgabe über „Mailvorschau“.</p>';
+  if (status === 'collegium_ready') return '<p class="mail-status" role="status">Ausgabe veröffentlicht. Es wurde keine Mail versendet. Den Versand an das Kollegium startet die Redaktion bei der Ausgabe über „Mail an Kollegium“.</p>';
   if (status === 'sent') return '<p class="mail-status" role="status">Ausgabe veröffentlicht. Die Testmail wurde an Marc gesendet.</p>';
   if (status === 'not_sent') return '<p class="mail-status" role="alert">Ausgabe veröffentlicht. Die Testmail wurde wegen eines Auditfehlers nicht versendet.</p>';
   if (status === 'uncertain') return '<p class="mail-status" role="alert">Ausgabe veröffentlicht. Die Testmail wurde versendet, aber der Auditeintrag konnte nicht abgeschlossen werden. Bitte Marcs Postfach prüfen, bevor du sie erneut sendest.</p>';
@@ -232,8 +232,11 @@ function issueSourceChoices(group, kind, selectedItems = [], deletable = false) 
   return `<div class="issue-source" data-issue-source="${kind}"><label class="issue-source-search-label">Liste durchsuchen<input type="search" maxlength="100" placeholder="Titel oder Name" data-issue-source-search></label><div class="issue-source-current" data-issue-source-selected${selectedItems.length ? '' : ' hidden'}><p class="meta">In dieser Ausgabe ausgewählt</p>${selectedItems.map((item) => choice(item, true)).join('')}</div><div data-issue-source-results="fresh">${fresh.length ? fresh.map((item) => choice(item)).join('') : `<p class="meta" data-issue-source-empty>${settings.empty}</p>`}</div><button type="button" class="secondary issue-source-more" data-issue-source-more="fresh"${group.fresh.hasMore ? '' : ' hidden'}>Weitere anzeigen</button><details class="issue-source-used"${used.length || group.used.hasMore ? '' : ' hidden'}><summary>${settings.used}</summary><p class="meta">Diese Inhalte stehen schon in einer Ausgabe. Bei Bedarf kannst du sie erneut übernehmen.</p><div data-issue-source-results="used">${used.map((item) => choice(item, false, true)).join('')}</div><button type="button" class="secondary issue-source-more" data-issue-source-more="used"${group.used.hasMore ? '' : ' hidden'}>Weitere anzeigen</button></details><p class="issue-source-status meta" data-issue-source-status role="status" aria-live="polite"></p></div>`;
 }
 
-export function issueEditorPage(drafts, updates, publishedIssues, submissions, templates, csrf, schoolYear, pages = {}, contributions = [], mailTest = null, collegiumLive = false) {
-  const publishMailNote = collegiumLive ? 'Beim Veröffentlichen wird keine Mail versendet. Den Versand an das Kollegium startet die Redaktion anschließend über „Mailvorschau“.' : 'Derzeit geht bei der Veröffentlichung automatisch eine Testmail nur an Marc.';
+const collegiumMailLabels = { sent: 'An das Kollegium versendet', sending: 'Versand läuft oder Status unklar; nicht erneut senden', uncertain: 'Versandstatus unklar; nicht erneut senden' };
+
+export function issueEditorPage(drafts, updates, publishedIssues, submissions, templates, csrf, schoolYear, pages = {}, contributions = [], mailTest = null, collegiumLive = false, mailStatuses = new Map()) {
+  const mailMeta = (item) => collegiumLive ? collegiumMailLabels[mailStatuses.get(Number(item.number))] || 'Noch nicht an das Kollegium versendet' : '';
+  const publishMailNote = collegiumLive ? 'Beim Veröffentlichen wird keine Mail versendet. Danach öffnet sich die Seite „Mail an das Kollegium“: Dort steht der Versand oben, die Vorschau darunter.' : 'Derzeit geht bei der Veröffentlichung automatisch eine Testmail nur an Marc.';
   const choices = issueSourceChoices(updates, 'updates');
   const colleagueChoices = issueSourceChoices(contributions, 'contributions', [], true);
   const oldDrafts = drafts.length ? `<h2>Frühere Ausgaben-Entwürfe</h2><p>Diese älteren Entwürfe kannst du noch veröffentlichen oder in den Papierkorb verschieben.</p><ul class="editor-items">${drafts.map((item) => editorListItem({
@@ -243,7 +246,8 @@ export function issueEditorPage(drafts, updates, publishedIssues, submissions, t
   const published = publishedIssues.length ? `<h2>Veröffentlichte Ausgaben</h2><ul class="editor-items">${publishedIssues.map((item) => editorListItem({
     title: `BBS Info ${item.number}: ${item.title}`,
     href: `${base}issues/${Number(item.number)}`,
-    actions: `<a class="editor-edit-action" href="${base}editor/issues/${Number(item.number)}/edit">Bearbeiten</a>${deleteControl({ action: 'editor/issues/delete', field: 'number', id: item.number, title: `BBS Info ${item.number}: ${item.title}`, kind: 'Ausgabe', csrf })}<a href="${base}issues/${Number(item.number)}.pdf" download="BBS-Info-${Number(item.number)}.pdf">PDF herunterladen</a><a href="${base}editor/issues/${Number(item.number)}/mail">Mailvorschau</a>`,
+    meta: mailMeta(item),
+    actions: `<a class="editor-edit-action" href="${base}editor/issues/${Number(item.number)}/edit">Bearbeiten</a>${deleteControl({ action: 'editor/issues/delete', field: 'number', id: item.number, title: `BBS Info ${item.number}: ${item.title}`, kind: 'Ausgabe', csrf })}<a href="${base}issues/${Number(item.number)}.pdf" download="BBS-Info-${Number(item.number)}.pdf">PDF herunterladen</a><a href="${base}editor/issues/${Number(item.number)}/mail">${collegiumLive ? 'Mail an Kollegium' : 'Mailvorschau'}</a>`,
   })).join('')}</ul>${contentPager('editor/issues/', 'publishedPage', pages.published, { draftPage: pages.drafts?.page || 1 })}` : '';
   return page('Ausgaben bearbeiten', `<section class="issue-page"><p><a href="${base}">← Zur Startseite</a></p>${publicationMailNotice(mailTest)}<h1>Ausgaben bearbeiten</h1><h2>Neue Ausgabe veröffentlichen</h2><p>Die nächste Nummer und das aktuelle Schuljahr ${htmlEscape(schoolYear)} werden beim Veröffentlichen automatisch gesetzt. ${publishMailNote}</p><form method="post" action="${base}editor/issues/create-publish"><input type="hidden" name="csrf" value="${csrf}"><p><label>Titel<input name="title" required maxlength="200"></label></p><p><label>Berichtszeitraum (optional)<input name="period" maxlength="100" placeholder="z. B. Oktober 2026"></label><span class="meta">Nur ausfüllen, wenn die Ausgabe einen bestimmten Zeitraum zusammenfasst; sonst leer lassen.</span></p><label for="new-issue">Eigener Text (optional, wenn Updates übernommen werden)</label>${templatePicker(templates, 'new-issue')}<textarea id="new-issue" name="bodyHtml" rows="12" data-rich-editor></textarea>${imagePicker('new-issue')}<fieldset><legend>Veröffentlichte Updates übernehmen</legend>${choices || '<p>Noch keine Updates vorhanden.</p>'}</fieldset><fieldset><legend>Beiträge aus dem Kollegium</legend>${colleagueChoices || '<p>Keine eingereichten Beiträge vorhanden.</p>'}</fieldset><fieldset><legend>Übernommene Steckbriefe anhängen</legend>${issueSourceChoices(submissions, 'submissions', [], true)}</fieldset><p>Übernommene Beiträge werden bei Veröffentlichung als Textstand gespeichert.</p><button type="submit">Ausgabe jetzt veröffentlichen</button></form>${sourceDeleteForms(csrf, ['contributions', 'submissions'], 'issues')}${oldDrafts}${published}${templateSources(templates)}</section>`, 'editor.js');
 }
@@ -262,11 +266,23 @@ export function issueMailPage(issue, mailConfig, csrf, appSettings, testSent = f
   const notice = issueNotice(issue, appSettings);
   const ready = mailConfig?.password && mailConfig?.testRecipient === TEST_RECIPIENT;
   const live = colleagueDeliveryEnabled(mailConfig);
-  const state = live ? 'Kollegiumsversand ist freigegeben. Erst die separate Bestätigung unten versendet diese Ausgabe.' : ready ? 'Testmodus: Diese Mail geht ausschließlich an Marc. Der Kollegiumsversand ist gesperrt.' : 'SMTP ist noch nicht vollständig eingerichtet. Es kann keine Mail versendet werden.';
-  const recipient = live ? `<p><strong>Empfänger:</strong> ${htmlEscape(mailConfig.issueRecipient)}</p>` : `<p><strong>Testempfänger:</strong> ${TEST_RECIPIENT}</p>`;
-  const action = ready && !live ? `<form method="post" action="${base}editor/issues/${Number(issue.number)}/mail-test"><input type="hidden" name="csrf" value="${csrf}"><p><label><input type="checkbox" name="confirm" value="${Number(issue.number)}" required> Testmail an ${TEST_RECIPIENT} ausdrücklich bestätigen</label></p><button type="submit">Testmail an Marc senden</button></form>` : '';
-  const liveAction = deliveryStatus ? `<p role="status">Kollegiumsversand für diese Ausgabe: ${deliveryStatus === 'sent' ? 'gesendet' : 'Status unklar; nicht erneut senden'}.</p>` : colleagueDeliveryEnabled(mailConfig) ? `<form method="post" action="${base}editor/issues/${Number(issue.number)}/mail"><input type="hidden" name="csrf" value="${csrf}"><p><label><input type="checkbox" name="confirm" value="${Number(issue.number)}" required> Ausgabe ${Number(issue.number)} jetzt verbindlich an das gesamte Kollegium senden</label></p><button type="submit">Ausgabe an Kollegium senden</button></form>` : '';
-  return page('Ausgaben-Mail', `<section class="issue-page"><p><a href="${base}editor/issues/">← Ausgaben bearbeiten</a></p><h1>Mailvorschau für BBS Info ${Number(issue.number)}</h1>${recipient}<p>${htmlEscape(state)}</p>${testSent && !live ?'<p role="status">Testmail an Marc wurde versendet.</p>' : ''}<p><strong>Betreff:</strong> ${htmlEscape(notice.subject)}</p><div class="digest-mail-preview">${notice.html.match(/<body[^>]*>([\s\S]*)<\/body>/)?.[1] || ''}</div><details><summary>Textfassung</summary><pre class="mail-preview">${htmlEscape(notice.body)}</pre></details><p><a href="${base}editor/settings/">Mailvorlage bearbeiten →</a></p>${action}${liveAction}</section>`);
+  const state = ready ? 'Testmodus: Diese Mail geht ausschließlich an Marc. Der Kollegiumsversand ist gesperrt.' : 'SMTP ist noch nicht vollständig eingerichtet. Es kann keine Mail versendet werden.';
+  const recipient = `<p><strong>Testempfänger:</strong> ${TEST_RECIPIENT}</p>`;
+  const action = ready ? `<form method="post" action="${base}editor/issues/${Number(issue.number)}/mail-test"><input type="hidden" name="csrf" value="${csrf}"><p><label><input type="checkbox" name="confirm" value="${Number(issue.number)}" required> Testmail an ${TEST_RECIPIENT} ausdrücklich bestätigen</label></p><button type="submit">Testmail an Marc senden</button></form>` : '';
+  const preview = `<p><strong>Betreff:</strong> ${htmlEscape(notice.subject)}</p><div class="digest-mail-preview">${notice.html.match(/<body[^>]*>([\s\S]*)<\/body>/)?.[1] || ''}</div><details><summary>Textfassung</summary><pre class="mail-preview">${htmlEscape(notice.body)}</pre></details><p><a href="${base}editor/settings/">Mailvorlage bearbeiten →</a></p>`;
+  const back = `<p><a href="${base}editor/issues/">← Ausgaben bearbeiten</a></p>`;
+  if (live) {
+    const number = Number(issue.number);
+    // The send step sits above the preview so it cannot be missed below a long mail.
+    const sendBox = deliveryStatus === 'sent'
+      ? `<div class="mail-status" role="status"><strong>An das Kollegium versendet.</strong> Ein weiterer Versand dieser Ausgabe ist nicht möglich.</div>`
+      : deliveryStatus
+        ? `<div class="mail-status" role="alert"><strong>Versandstatus unklar.</strong> Bitte nicht erneut senden, sondern zuerst in einem Postfach des Kollegiums prüfen, ob die Mail angekommen ist.</div>`
+        : `<div class="mail-status collegium-send" id="versand"><p><strong>Noch nicht an das Kollegium versendet.</strong></p><p>Empfänger: ${htmlEscape(mailConfig.issueRecipient)}. Bitte zuerst die Vorschau unten prüfen. Gesendet wird erst nach Häkchen und Klick, höchstens einmal je Ausgabe.</p><form method="post" action="${base}editor/issues/${number}/mail"><input type="hidden" name="csrf" value="${csrf}"><p><label><input type="checkbox" name="confirm" value="${number}" required> Ausgabe ${number} jetzt verbindlich an das gesamte Kollegium senden</label></p><button type="submit">Ausgabe an Kollegium senden</button></form></div>`;
+    const backToSend = deliveryStatus ? '' : '<p><a href="#versand">↑ Zurück zum Versand</a></p>';
+    return page('Ausgaben-Mail', `<section class="issue-page">${back}<h1>Mail an das Kollegium: BBS Info ${number}</h1>${sendBox}<h2>Vorschau</h2>${preview}${backToSend}</section>`);
+  }
+  return page('Ausgaben-Mail', `<section class="issue-page">${back}<h1>Mailvorschau für BBS Info ${Number(issue.number)}</h1>${recipient}<p>${htmlEscape(state)}</p>${testSent ? '<p role="status">Testmail an Marc wurde versendet.</p>' : ''}${preview}${action}</section>`);
 }
 
 export function digestTestPage(updates, mailConfig, csrf, testSent = false) {
@@ -309,7 +325,7 @@ function managementTabs(active, canEdit, canAudit) {
 }
 
 export function settingsPage(settings, csrf, tab = 'issues', templates = [], canManageEditors = false, editorGrants = [], trash = null, collegiumLive = false) {
-  const issueMailNote = collegiumLive ? 'Beim Veröffentlichen wird keine Mail versendet. Die Redaktion startet den Versand an das Kollegium bei der Ausgabe über „Mailvorschau“ mit einer ausdrücklichen Bestätigung.' : 'Derzeit wird bei Veröffentlichung automatisch eine Testmail ausschließlich an Marc gesendet. Der Kollegiumsversand bleibt gesperrt.';
+  const issueMailNote = collegiumLive ? 'Beim Veröffentlichen wird keine Mail versendet. Die Redaktion startet den Versand an das Kollegium bei der Ausgabe über „Mail an Kollegium“ mit einer ausdrücklichen Bestätigung.' : 'Derzeit wird bei Veröffentlichung automatisch eine Testmail ausschließlich an Marc gesendet. Der Kollegiumsversand bleibt gesperrt.';
   const grantStatus = (grant) => grant.userUuid ? 'Aktiv nach IServ-Anmeldung' : grant.configured ? 'Aktiv über die geschützte Serverkonfiguration' : 'Wartet auf passende IServ-Anmeldung';
   const tabs = [
     ['issues', 'Ausgaben-Mail'],

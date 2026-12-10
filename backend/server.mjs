@@ -587,8 +587,10 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
             if (!draftPage || !publishedPage) return send(400, page('Ungültige Seite', '<section><h1>Ungültige Seite</h1></section>'));
             const [drafts, updates, publishedIssues, submissions, templates, contributions] = await Promise.all([cmsStore.listContentPage('issueDrafts', draftPage), issueSourceGroups('updates'), cmsStore.listContentPage('issues', publishedPage), issueSourceGroups('submissions'), cmsStore.listTemplates(true), issueSourceGroups('contributions')]);
             if ((draftPage > 1 && !drafts.items.length) || (publishedPage > 1 && !publishedIssues.items.length)) return send(404, page('Seite nicht gefunden', '<section><h1>Seite nicht gefunden</h1></section>'));
+            const collegiumLive = colleagueDeliveryEnabled(mailConfig);
+            const mailStatuses = collegiumLive ? await cmsStore.issueMailStatuses(publishedIssues.items.map((item) => item.number)) : new Map();
             if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'page.view', 'page', 'editor.issues');
-            return send(200, issueEditorPage(drafts.items, updates, publishedIssues.items, submissions, templates, session.csrf, currentSchoolYear(now()), { drafts, published: publishedIssues }, contributions, url.searchParams.get('mailTest'), colleagueDeliveryEnabled(mailConfig)));
+            return send(200, issueEditorPage(drafts.items, updates, publishedIssues.items, submissions, templates, session.csrf, currentSchoolYear(now()), { drafts, published: publishedIssues }, contributions, url.searchParams.get('mailTest'), collegiumLive, mailStatuses));
           }
           if (issueEditMatch && req.method !== 'POST') {
             if (!identity.editor) return denyProtectedAccess(identity, 'editor.issues');
@@ -895,6 +897,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
               try { const body = submittedBody(form, 40000, true); number = await cmsStore.createAndPublishIssue(identity.uuid, form.get('title'), body.plain, currentSchoolYear(now()), form.get('period') || '', form.getAll('updateId'), body.html, form.getAll('submissionId'), form.getAll('contributionId')); }
               catch (error) { if (/Ungültige Ausgabendaten|Zu viele Updates|Zu viele Steckbriefe|Zu viele Kollegenbeiträge|Ausgabe ohne Inhalt|Doppelte Auswahl|Ein gewähltes|Ungültige Update-ID|Formatierter Text|Text fehlt|stimmt nicht/.test(error.message)) return send(400, page('Ungültige Ausgabe', '<section><h1>Bitte Ausgabendaten und ausgewählte Beiträge prüfen.</h1></section>')); throw error; }
               const mailTest = await pilotIssueMail(number, identity.uuid);
+              if (mailTest === 'collegium_ready') return redirect(`${base}editor/issues/${Number(number)}/mail`, 'Ausgabe veröffentlicht. Noch nicht an das Kollegium versendet.');
               return redirect(`${(await cmsStore.hasIssueDrafts()) ? `${base}editor/issues/` : base}?mailTest=${mailTest}`, 'Ausgabe veröffentlicht.');
             }
             if (issueEditMatch) {
@@ -927,6 +930,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
               const number = await cmsStore.publishIssue(identity.uuid, form.get('id'));
               if (!number) return send(404, page('Entwurf nicht gefunden', '<section><h1>Entwurf nicht gefunden</h1></section>'));
               const mailTest = await pilotIssueMail(number, identity.uuid);
+              if (mailTest === 'collegium_ready') return redirect(`${base}editor/issues/${Number(number)}/mail`, 'Ausgabe veröffentlicht. Noch nicht an das Kollegium versendet.');
               return redirect(`${(await cmsStore.hasIssueDrafts()) ? `${base}editor/issues/` : base}?mailTest=${mailTest}`, 'Ausgabe veröffentlicht.');
             }
             const published = await cmsStore.publishUpdate(identity.uuid, form.get('id'));
