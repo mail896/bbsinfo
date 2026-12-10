@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createCmsStore } from '../backend/cms-store.mjs';
-import { settingsPage, trashPage } from '../backend/web-pages.mjs';
+import { editorPage, settingsPage, submissionsPage, trashPage } from '../backend/web-pages.mjs';
 
 const actor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -215,3 +215,34 @@ test('Papierkorb zeigt Ausgabe und private Einreichung als Text ohne HTML-Ausfü
   assert.match(settings, /BBS Info 94/);
   assert.match(trashPage({ ...trash, page: 2, hasNext: true }, 'csrf', true), /trash\/\?page=3/);
 });
+
+test('Steckbrief-Liste zeigt Löschen nur für unbenutzte, sonst den Verwendungsort', () => {
+  const rows = [
+    { id: 1, title: 'Frei', ownerName: 'A', status: 'taken_over', inUpdate: 0, inIssue: 0 },
+    { id: 2, title: 'Im Beitrag', ownerName: 'B', status: 'taken_over', inUpdate: 1, inIssue: 0 },
+    { id: 3, title: 'Überall', ownerName: 'C', status: 'taken_over', inUpdate: 1, inIssue: 1 },
+  ];
+  const html = submissionsPage([], rows, 'a'.repeat(64), true);
+  const entry = (title) => html.slice(html.indexOf(`>${title}</a>`), html.indexOf('</li>', html.indexOf(`>${title}</a>`)));
+  assert.match(entry('Frei'), /editor\/submissions\/delete/);
+  assert.doesNotMatch(entry('Im Beitrag'), /editor\/submissions\/delete/);
+  assert.match(entry('Im Beitrag'), /Verwendet in einem Beitrag\./);
+  assert.match(entry('Überall'), /Verwendet in einem Beitrag und einer Ausgabe\./);
+  assert.doesNotMatch(submissionsPage([], rows, 'a'.repeat(64), false), /Alle Einreichungen/);
+});
+
+test('Beitragsformular bietet angehängte Steckbriefe zum Abwählen an', () => {
+  const html = editorPage([], [{ id: 14, title: 'Eintritt', body: 'Text', attachments: [{ id: 5, title: '<Steckbrief>' }] }, { id: 15, title: 'Ohne', body: 'Text', attachments: [] }], [], [], 'a'.repeat(64));
+  assert.match(html, /<input type="hidden" name="submissionsShown" value="1"><label class="choice"><input type="checkbox" name="keepSubmissionId" value="5" checked> &lt;Steckbrief&gt;<\/label>/);
+  assert.equal((html.match(/name="submissionsShown"/g) || []).length, 1);
+});
+
+test('Papierkorb bietet der Redaktion endgültiges Löschen für Steckbriefe, Eigentümern nicht', () => {
+  const trash = { updates: [], issues: [], contributions: [], submissions: [{ id: 4, title: 'Test', status: 'taken_over', ownerName: 'A', deletedAtUtc: '2026-12-10 10:00:00' }] };
+  assert.match(settingsPage(defaultAppSettingsForTrash(), 'a'.repeat(64), 'trash', [], false, [], trash), /action="\/bbsinfo\/trash\/purge-submission"[\s\S]*name="confirm" value="4" required/);
+  assert.doesNotMatch(trashPage(trash, 'a'.repeat(64), false), /purge-submission/);
+});
+
+function defaultAppSettingsForTrash() {
+  return { mailSubject: 'x', mailBody: '{link}', digestCadence: 'every_monday' };
+}

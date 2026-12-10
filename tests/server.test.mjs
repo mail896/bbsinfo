@@ -151,6 +151,7 @@ function fakeCmsStore() {
   };
   return {
     events,
+    trash,
     async listTrash(actor, editor = false) { return { updates: editor ? trash.updates : [], issues: editor ? trash.issues.map((row) => ({ ...row, canPurge: issueMail.has(row.number) ? 0 : 1 })) : [], contributions: trash.contributions.filter((row) => editor || row.ownerUuid === actor).map((row) => ({ ...row, ownerName: identities.get(row.ownerUuid) })), submissions: trash.submissions.filter((row) => editor || row.ownerUuid === actor).map((row) => ({ ...row, ownerName: identities.get(row.ownerUuid) })) }; },
     async restoreTrash(actor, kind, id, editor = false) {
       const mapping = { update: ['updates', published], issue: ['issues', issues], contribution: ['contributions', contributions], submission: ['submissions', submissions] }[kind];
@@ -163,6 +164,7 @@ function fakeCmsStore() {
       events.push({ actor, action: `${kind}.restore` });
       return true;
     },
+    async purgeTrashedSubmission(actor, id, removeFile) { const index = trash.submissions.findIndex((row) => row.id === Number(id)); if (index < 0) return false; await removeFile(trash.submissions[index].storedName); trash.submissions.splice(index, 1); events.push({ actor, action: 'submission.purge', type: 'submission', id: Number(id) }); return true; },
     async purgeTrashedIssue(actor, id) {
       const index = trash.issues.findIndex((row) => row.id === Number(id));
       if (index < 0) return false;
@@ -196,7 +198,7 @@ function fakeCmsStore() {
     async listTemplates(activeOnly = false) { return activeOnly ? templates.filter((row) => row.enabled) : templates; },
     async saveTemplate(actor, id, name, bodyHtml, enabled) { const row = id === null ? { id: templates.length + 1 } : templates.find((item) => item.id === Number(id)); if (!row) return null; Object.assign(row, { name, bodyHtml, enabled }); if (id === null) templates.push(row); events.push({ actor, action: id === null ? 'template.create' : 'template.edit' }); return row.id; },
     async createDraft(actor, title, body, submissionIds = [], bodyHtml = null) { const id = drafts.length + published.length + 1; drafts.push({ id, title, body, bodyHtml, updatedAt: '26.10.2026 12:00', attachments: submissionIds.map((fileId) => submissions.find((item) => item.id === Number(fileId))) }); events.push({ actor, action: 'update.create', type: 'update', id }); return id; },
-    async editUpdate(actor, id, title, body, mode, bodyHtml = null) { const row = (mode === 'draft_edit' ? drafts : published).find((item) => item.id === Number(id)); if (!row) return false; Object.assign(row, { title, body, bodyHtml }); events.push({ actor, action: mode === 'draft_edit' ? 'update.edit' : 'update.published_edit', type: 'update', id: Number(id) }); return true; },
+    async editUpdate(actor, id, title, body, mode, bodyHtml = null, keepSubmissionIds = null) { const row = (mode === 'draft_edit' ? drafts : published).find((item) => item.id === Number(id)); if (!row) return false; Object.assign(row, { title, body, bodyHtml, keepSubmissionIds }); events.push({ actor, action: mode === 'draft_edit' ? 'update.edit' : 'update.published_edit', type: 'update', id: Number(id) }); return true; },
     async publishUpdate(actor, id) { const index = drafts.findIndex((row) => row.id === Number(id)); if (index < 0) return false; published.push({ ...drafts.splice(index, 1)[0], publishedAt: '26.10.2026 12:00' }); events.push({ actor, action: 'update.publish' }); return true; },
     async subscriptionMode(actor) { return subscriptions.get(actor)?.mode || 'off'; },
     async subscriptionPreferences(actor) { return subscriptions.get(actor) || { mode: 'off', notifyUpdates: true, notifyAlbums: false }; },
@@ -1267,6 +1269,45 @@ test('Redaktionsliste zeigt über die Serverkonfiguration aktive Konten nicht al
   assert.equal(status('aktiv@school.example'), 'Aktiv nach IServ-Anmeldung');
   assert.equal(status('konfig@school.example'), 'Aktiv über die geschützte Serverkonfiguration');
   assert.match(html, /<strong>neu@school\.example<\/strong><span class="meta">Wartet auf passende IServ-Anmeldung<\/span>/);
+});
+
+test('Steckbriefe lassen sich aus Beiträgen herausnehmen und im Papierkorb sofort endgültig löschen', async () => {
+  const cms = fakeCmsStore();
+  const root = mkdtempSync(join(tmpdir(), 'bbsinfo-purge-submission-'));
+  chmodSync(root, 0o700);
+  const fixture = await setup(null, cms, validInfo, root);
+  const reader = await setup(null, cms, { ...validInfo, 'iserv:uuid': 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', name: 'Leser' }, root);
+  try {
+    const sid = await login(fixture);
+    const html = await (await request(fixture.base, '/bbsinfo/editor/', { headers: { cookie: sid } })).text();
+    const csrf = /name="csrf" value="([a-f0-9]{64})"/.exec(html)[1];
+    const headers = { cookie: sid, origin: 'https://apps.school.example', 'content-type': 'application/x-www-form-urlencoded' };
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/drafts', { method: 'POST', headers, body: new URLSearchParams({ csrf, title: 'Beitrag', bodyHtml: '<p>Text</p>' }) })).status, 303);
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/update', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '1', mode: 'draft_edit', title: 'Beitrag', bodyHtml: '<p>Text</p>' }) })).status, 303);
+    assert.equal((await cms.listContentPage('updateDrafts', 1)).items[0].keepSubmissionIds, null, 'ohne Steckbrief-Feld bleibt die Zuordnung unangetastet');
+    assert.equal((await request(fixture.base, '/bbsinfo/editor/update', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '1', mode: 'draft_edit', title: 'Beitrag', bodyHtml: '<p>Text</p>', submissionsShown: '1' }) })).status, 303);
+    assert.deepEqual((await cms.listContentPage('updateDrafts', 1)).items[0].keepSubmissionIds, [], 'alle Häkchen entfernt nimmt alle heraus');
+    const name = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    writeFileSync(join(root, name), '%PDF-1.4\n', { mode: 0o600 });
+    cms.trash.submissions.push({ id: 7, title: 'Test', status: 'taken_over', storedName: name, ownerUuid: uuid, deletedAtUtc: '2026-12-10 10:00:00' });
+    const trashHtml = await (await request(fixture.base, '/bbsinfo/editor/settings/?tab=trash', { headers: { cookie: sid } })).text();
+    assert.match(trashHtml, /action="\/bbsinfo\/trash\/purge-submission"/);
+    assert.equal((await request(fixture.base, '/bbsinfo/trash/purge-submission', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '7' }) })).status, 400);
+    const readerSid = await login(reader);
+    const readerCsrf = /name="csrf" value="([a-f0-9]{64})"/.exec(await (await request(reader.base, '/bbsinfo/contributions/', { headers: { cookie: readerSid } })).text())[1];
+    assert.equal((await request(reader.base, '/bbsinfo/trash/purge-submission', { method: 'POST', headers: { ...headers, cookie: readerSid }, body: new URLSearchParams({ csrf: readerCsrf, id: '7', confirm: '7' }) })).status, 403);
+    assert.ok(existsSync(join(root, name)));
+    const purge = await request(fixture.base, '/bbsinfo/trash/purge-submission', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '7', confirm: '7' }) });
+    assert.equal(purge.status, 303);
+    assert.equal(purge.headers.get('location'), '/bbsinfo/editor/settings/?tab=trash');
+    assert.ok(!existsSync(join(root, name)), 'Datei ist sofort weg');
+    assert.ok(cms.events.some((event) => event.action === 'submission.purge'));
+    assert.equal((await request(fixture.base, '/bbsinfo/trash/purge-submission', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '7', confirm: '7' }) })).status, 404);
+  } finally {
+    await new Promise((resolve) => fixture.app.close(resolve));
+    await new Promise((resolve) => reader.app.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('Fehlgeschlagene Testmail lässt veröffentlichte Ausgabe bestehen', async () => {
