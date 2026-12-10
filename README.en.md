@@ -2,14 +2,14 @@
 
 [Deutsch](README.md) · [Project site and demo screenshots](https://mail896.github.io/bbsinfo/)
 
-**Version 1.5.1** · 10 December 2026 · Concept: Marc Schulz
+**Version 1.6.0** · 10 December 2026 · Concept: Marc Schulz
 
 BBS Info brings school news together for staff. It combines short updates, numbered issues and a searchable historical PDF archive in an access-controlled application. The source is public; articles, staff submissions, photos, archive PDFs, search logs and credentials are not.
 
 ## Features
 
 - IServ sign-in with current staff-group checks and separate reader, editor and administrator roles.
-- Ongoing updates with drafts, a rich-text editor, optimized images and editable text snippets.
+- Ongoing updates with drafts, a rich-text editor, optimized images, embedded PDF documents and editable text snippets; PDF pages appear in the reading flow and in place within the issue PDF.
 - Staff-submitted articles and profile sheets with editorial review.
 - Numbered issues assembled from selected articles, with embedded profile sheets, approved library photos, a web view and PDF download.
 - Protected photo library: staff submit folders privately from a personal tab with upload progress and can resume interrupted uploads by selecting the same folder again with content matching; editors select originals for shared albums and choose a cover. During review, choosing an existing album hides the new album fields. Empty reviewed photo submissions are hidden from the personal list. Photo details place comments before compact editor-only correction controls. Visible album previews receive priority; approved previews use a private 24-hour browser cache before access is checked again. Uploaded photo filenames preserve Unicode characters. Year navigation, paginated albums, search for approved albums, previews, named comments, album ZIPs with an attribution manifest and audited access are included.

@@ -126,6 +126,17 @@ function validActor(value) {
   return value.toLowerCase();
 }
 
+// Display and download name of an editor PDF: no path parts, control characters or quotes, always ending in .pdf.
+export function editorPdfFileName(raw) {
+  if (typeof raw !== 'string') return null;
+  const base = raw.normalize('NFC').split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f"<>|*?:]/g, '').replace(/\s+/g, ' ').trim().replace(/\.pdf$/i, '').trim().slice(0, 190);
+  return base && !/^\.+$/.test(base) ? `${base}.pdf` : null;
+}
+
+function validEditorFileName(value) {
+  return typeof value === 'string' && value.length <= 200 && editorPdfFileName(value) === value;
+}
+
 function validUpdateId(value) {
   const id = Number(value);
   if (!Number.isSafeInteger(id) || id < 1 || id > 4294967295) throw new Error('Ungültige Update-ID.');
@@ -310,8 +321,8 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       if (Number(fields[0]?.n) !== 16) throw new Error('BBS-Info-Datenbankspalten fehlen.');
       const photos = await pool.query("SELECT COUNT(*) AS n FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('photo_albums', 'photo_sets', 'photo_assets', 'photo_comments', 'photo_comment_revisions', 'photo_album_notifications', 'photo_album_mail_delivery')");
       if (Number(photos[0]?.n) !== 7) throw new Error('BBS-Info-Datenbankschema fehlt.');
-      const photoField = await pool.query("SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND ((table_name = 'editor_images' AND column_name = 'source_photo_id') OR (table_name = 'update_subscriptions' AND column_name IN ('notify_updates', 'notify_albums', 'albums_since')))");
-      if (Number(photoField[0]?.n) !== 4) throw new Error('BBS-Info-Datenbankspalten fehlen.');
+      const photoField = await pool.query("SELECT COUNT(*) AS n FROM information_schema.columns WHERE table_schema = DATABASE() AND ((table_name = 'editor_images' AND column_name IN ('source_photo_id', 'file_name')) OR (table_name = 'update_subscriptions' AND column_name IN ('notify_updates', 'notify_albums', 'albums_since')))");
+      if (Number(photoField[0]?.n) !== 5) throw new Error('BBS-Info-Datenbankspalten fehlen.');
       await pool.query('DELETE FROM search_events WHERE searched_at < UTC_TIMESTAMP(6) - INTERVAL 90 DAY');
       await pool.query('DELETE FROM auth_denied_identities WHERE last_seen_at < UTC_TIMESTAMP(6) - INTERVAL 90 DAY');
     },
@@ -690,7 +701,7 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       const { clauses, params } = auditFilterConditions(filters);
       if (before) { clauses.push('e.id < ?'); params.push(before); }
       const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-      return pool.query(`SELECT e.id, DATE_FORMAT(e.occurred_at, '%Y-%m-%d %H:%i:%s') AS occurredAt, e.actor_uuid AS actorUuid, COALESCE(p.display_name, denied.display_name) AS actorName, e.action, e.object_type AS objectType, e.object_id AS objectId, COALESCE(e.object_title, u.title, draft_issue.title, published_issue.title) AS objectTitle, im.stored_name AS imageName FROM audit_events e LEFT JOIN iserv_identities p ON p.user_uuid = e.actor_uuid${auditDeniedJoin}${auditUpdateJoin}${auditIssueJoin} LEFT JOIN editor_images im ON e.object_type = 'image' AND im.id = e.object_id ${where} ORDER BY e.id DESC LIMIT ?`, [...params, limit]);
+      return pool.query(`SELECT e.id, DATE_FORMAT(e.occurred_at, '%Y-%m-%d %H:%i:%s') AS occurredAt, e.actor_uuid AS actorUuid, COALESCE(p.display_name, denied.display_name) AS actorName, e.action, e.object_type AS objectType, e.object_id AS objectId, COALESCE(e.object_title, u.title, draft_issue.title, published_issue.title) AS objectTitle, im.stored_name AS imageName, im.file_name AS fileName FROM audit_events e LEFT JOIN iserv_identities p ON p.user_uuid = e.actor_uuid${auditDeniedJoin}${auditUpdateJoin}${auditIssueJoin} LEFT JOIN editor_images im ON e.object_type IN ('image', 'editor_pdf') AND im.id = e.object_id ${where} ORDER BY e.id DESC LIMIT ?`, [...params, limit]);
     },
     async listAuditPage(page = 1, filters = {}, through = null) {
       if (!Number.isSafeInteger(page) || page < 1 || page > 2000) throw new Error('Ungültige Audit-Seite.');
@@ -702,7 +713,7 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       const snapshot = through || String(counts[0]?.newestId || '');
       const pageCount = Math.max(1, Math.min(2000, Math.ceil(Number(counts[0]?.count || 0) / 50)));
       if (!snapshot) return { events: [], hasMore: false, page, pageCount, through: '' };
-      const rows = await pool.query(`SELECT e.id, DATE_FORMAT(e.occurred_at, '%Y-%m-%d %H:%i:%s') AS occurredAt, e.actor_uuid AS actorUuid, COALESCE(p.display_name, denied.display_name) AS actorName, e.action, e.object_type AS objectType, e.object_id AS objectId, COALESCE(e.object_title, u.title, draft_issue.title, published_issue.title) AS objectTitle, im.stored_name AS imageName FROM audit_events e LEFT JOIN iserv_identities p ON p.user_uuid = e.actor_uuid${auditDeniedJoin}${auditUpdateJoin}${auditIssueJoin} LEFT JOIN editor_images im ON e.object_type = 'image' AND im.id = e.object_id WHERE e.id <= ?${clauses.length ? ` AND ${clauses.join(' AND ')}` : ''} ORDER BY e.id DESC LIMIT ? OFFSET ?`, [snapshot, ...params, 51, (page - 1) * 50]);
+      const rows = await pool.query(`SELECT e.id, DATE_FORMAT(e.occurred_at, '%Y-%m-%d %H:%i:%s') AS occurredAt, e.actor_uuid AS actorUuid, COALESCE(p.display_name, denied.display_name) AS actorName, e.action, e.object_type AS objectType, e.object_id AS objectId, COALESCE(e.object_title, u.title, draft_issue.title, published_issue.title) AS objectTitle, im.stored_name AS imageName, im.file_name AS fileName FROM audit_events e LEFT JOIN iserv_identities p ON p.user_uuid = e.actor_uuid${auditDeniedJoin}${auditUpdateJoin}${auditIssueJoin} LEFT JOIN editor_images im ON e.object_type IN ('image', 'editor_pdf') AND im.id = e.object_id WHERE e.id <= ?${clauses.length ? ` AND ${clauses.join(' AND ')}` : ''} ORDER BY e.id DESC LIMIT ? OFFSET ?`, [snapshot, ...params, 51, (page - 1) * 50]);
       return { events: rows.slice(0, 50), hasMore: rows.length > 50, page, pageCount, through: snapshot };
     },
     async listUsageStats(days = 30) {
@@ -914,22 +925,25 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
         return true;
       });
     },
-    async createEditorImage(actor, storedName, mediaType, byteSize) {
+    async createEditorImage(actor, storedName, mediaType, byteSize, fileName = null) {
       const uuid = validActor(actor);
-      if (!UUID.test(storedName) || !['image/jpeg', 'image/png', 'image/webp'].includes(mediaType) || !Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > 3 * 1024 * 1024) throw new Error('Ungültiges Redaktionsbild.');
+      const pdf = mediaType === 'application/pdf';
+      if (!UUID.test(storedName) || !(pdf || ['image/jpeg', 'image/png', 'image/webp'].includes(mediaType)) || !Number.isSafeInteger(byteSize) || byteSize < 1 || byteSize > (pdf ? 10 : 3) * 1024 * 1024) throw new Error('Ungültiges Redaktionsbild.');
+      if (pdf ? !validEditorFileName(fileName) : fileName !== null) throw new Error('Ungültiger Dateiname.');
       return transact(async (conn) => {
-        const result = await conn.query('INSERT INTO editor_images (stored_name, media_type, byte_size, uploaded_by) VALUES (?, ?, ?, ?)', [storedName.toLowerCase(), mediaType, byteSize, uuid]);
-        await audit(conn, uuid, 'image.upload', 'image', result.insertId);
+        const result = await conn.query('INSERT INTO editor_images (stored_name, media_type, byte_size, file_name, uploaded_by) VALUES (?, ?, ?, ?, ?)', [storedName.toLowerCase(), mediaType, byteSize, fileName, uuid]);
+        await audit(conn, uuid, pdf ? 'editor_pdf.upload' : 'image.upload', pdf ? 'editor_pdf' : 'image', result.insertId, pdf ? fileName : null);
       });
     },
     async getEditorImage(storedName) {
       if (typeof storedName !== 'string' || !UUID.test(storedName)) return null;
-      const rows = await pool.query('SELECT id, stored_name AS storedName, media_type AS mediaType, uploaded_by AS uploadedBy FROM editor_images WHERE stored_name = ?', [storedName.toLowerCase()]);
+      const rows = await pool.query('SELECT id, stored_name AS storedName, media_type AS mediaType, file_name AS fileName, uploaded_by AS uploadedBy FROM editor_images WHERE stored_name = ?', [storedName.toLowerCase()]);
       return rows[0] || null;
     },
-    async isEditorImagePublished(storedName) {
+    async isEditorImagePublished(storedName, mediaType = 'image/webp') {
       if (typeof storedName !== 'string' || !UUID.test(storedName)) return false;
-      const marker = `src="/bbsinfo/editor-images/${storedName.toLowerCase()}"`;
+      // Images are embedded with src. A PDF is released by its link or by one of its embedded page previews (src="…/page/N.webp").
+      const marker = mediaType === 'application/pdf' ? `/bbsinfo/editor-files/${storedName.toLowerCase()}` : `src="/bbsinfo/editor-images/${storedName.toLowerCase()}"`;
       const rows = await pool.query("SELECT (EXISTS(SELECT 1 FROM updates WHERE status = 'published' AND deleted_at IS NULL AND LOCATE(?, body_html) > 0) OR EXISTS(SELECT 1 FROM issues WHERE status = 'published' AND deleted_at IS NULL AND LOCATE(?, body_html) > 0) OR EXISTS(SELECT 1 FROM issue_updates iu JOIN issues i ON i.id = iu.issue_id WHERE i.status = 'published' AND i.deleted_at IS NULL AND LOCATE(?, iu.snapshot_body_html) > 0) OR EXISTS(SELECT 1 FROM issue_contributions ic JOIN issues i ON i.id = ic.issue_id WHERE i.status = 'published' AND i.deleted_at IS NULL AND LOCATE(?, ic.snapshot_body_html) > 0)) AS allowed", [marker, marker, marker, marker]);
       return !!rows[0]?.allowed;
     },

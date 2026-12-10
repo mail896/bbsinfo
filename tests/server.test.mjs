@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp, currentSchoolYear, readSettings } from '../backend/server.mjs';
@@ -226,7 +226,7 @@ function fakeCmsStore() {
     async deleteUpdate(actor, id) { const rows = [...drafts, ...published]; if (!rows.some((row) => row.id === Number(id))) return false; for (const list of [drafts, published]) { const index = list.findIndex((row) => row.id === Number(id)); if (index >= 0) trash.updates.push({ ...list.splice(index, 1)[0], deletedAtUtc: '2026-10-29 10:00:00', status: list === published ? 'published' : 'draft' }); } events.push({ actor, action: 'update.delete', type: 'update', id: Number(id), title: rows.find((row) => row.id === Number(id)).title }); return true; },
     async deleteIssue(actor, number) { const index = issues.findIndex((row) => row.number === Number(number)); if (index < 0) return false; const [deleted] = issues.splice(index, 1); trash.issues.push({ ...deleted, status: 'published', deletedAtUtc: '2026-10-29 10:00:00' }); events.push({ actor, action: 'issue.delete', type: 'issue', id: Number(number), title: deleted.title }); return true; },
     async deleteIssueDraft(actor, id) { const index = issueDrafts.findIndex((row) => row.id === Number(id)); if (index < 0) return false; trash.issues.push({ ...issueDrafts.splice(index, 1)[0], status: 'draft', deletedAtUtc: '2026-10-29 10:00:00' }); events.push({ actor, action: 'issue.delete', type: 'issue', id: Number(id) }); return true; },
-    async createEditorImage(actor, storedName, mediaType) { editorImages.set(storedName, { id: editorImages.size + 1, storedName, mediaType, uploadedBy: actor }); events.push({ actor, action: 'image.upload', type: 'image', id: editorImages.size }); },
+    async createEditorImage(actor, storedName, mediaType, _byteSize, fileName = null) { editorImages.set(storedName, { id: editorImages.size + 1, storedName, mediaType, fileName, uploadedBy: actor }); events.push({ actor, action: 'image.upload', type: 'image', id: editorImages.size }); },
     async getEditorImage(storedName) { return editorImages.get(storedName) || null; },
     async isEditorImagePublished(storedName) { return published.some((item) => item.bodyHtml?.includes(storedName)) || issues.some((item) => item.bodyHtml?.includes(storedName) || item.updates.some((update) => update.bodyHtml?.includes(storedName))); },
     async createSubmission(actor, title, note, storedName, mediaType, byteSize) { const id = submissions.length + 1; submissions.push({ id, ownerUuid: actor, title, note, storedName, mediaType, byteSize, status: 'submitted', createdAt: '26.10.2026 12:00' }); events.push({ actor, action: 'submission.create' }); return id; },
@@ -1590,6 +1590,84 @@ test('Redaktionsbild ist vor Veröffentlichung privat und danach für das Kolleg
     assert.equal(variant.headers.get('content-type'), 'image/webp');
     assert.ok((await variant.arrayBuffer()).byteLength < (await image.arrayBuffer()).byteLength);
     assert.match(await (await request(reader.base, '/bbsinfo/updates/', { headers: { cookie: sid } })).text(), /<img src="\/bbsinfo\/editor-images\/[0-9a-f-]{36}\?w=200"/);
+  } finally {
+    await new Promise((resolve) => reader.app.close(resolve));
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('Redaktions-PDF: Upload nur für die Redaktion, privat bis zur Veröffentlichung, danach als Link lesbar', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bbsinfo-editor-pdf-'));
+  const cms = fakeCmsStore();
+  const readerInfo = { ...validInfo, 'iserv:uuid': 'dddddddd-dddd-4ddd-8ddd-dddddddddddd', name: 'Leser' };
+  const pdf = await renderIssuePdf({ number: 1, title: 'Elternbrief', updates: [], attachments: [], body: 'Inhalt' }, null);
+  const editor = await setup(null, cms, validInfo, null, null, undefined, null, root);
+  let url;
+  try {
+    const sid = await login(editor);
+    const html = await (await request(editor.base, '/bbsinfo/editor/', { headers: { cookie: sid } })).text();
+    assert.match(html, /data-pdf-editor="/);
+    const csrf = /name="csrf" value="([a-f0-9]{64})"/.exec(html)[1];
+    const upload = (title, data, type = 'application/pdf') => {
+      const form = new FormData();
+      form.set('csrf', csrf);
+      form.set('title', title);
+      form.set('file', new Blob([data], { type }), 'datei');
+      return request(editor.base, '/bbsinfo/editor/files/upload', { method: 'POST', headers: { cookie: sid, origin: 'https://apps.school.example' }, body: form });
+    };
+    assert.equal((await upload('Bild.pdf', readFileSync(new URL('../design/web/logo-mappe.png', import.meta.url)), 'image/png')).status, 400);
+    assert.equal((await upload('Kaputt.pdf', Buffer.from('%PDF-1.4\nkein echtes pdf'))).status, 400);
+    assert.deepEqual(readdirSync(root), [], 'abgelehnte Dateien bleiben nicht liegen');
+    const accepted = await upload('C:\\Users\\x\\Eltern "Brief" Dez.PDF', pdf);
+    assert.equal(accepted.status, 201);
+    const result = await accepted.json();
+    url = result.url;
+    assert.match(url, /^\/bbsinfo\/editor-files\/[0-9a-f-]{36}$/);
+    assert.equal(result.name, 'Eltern Brief Dez.pdf');
+    assert.equal(result.pages, 1);
+    assert.ok(cms.events.some((event) => event.action === 'image.upload' || event.action === 'editor_pdf.upload'));
+    const own = await request(editor.base, url, { headers: { cookie: sid } });
+    assert.equal(own.status, 200);
+    assert.equal(own.headers.get('content-type'), 'application/pdf');
+    assert.match(own.headers.get('content-disposition'), /^inline; filename="Eltern Brief Dez\.pdf"; filename\*=UTF-8''Eltern%20Brief%20Dez\.pdf$/);
+    assert.equal(Buffer.compare(Buffer.from(await own.arrayBuffer()), pdf), 0);
+    assert.equal((await request(editor.base, url.replace('editor-files', 'editor-images'), { headers: { cookie: sid } })).status, 404, 'Bildroute liefert keine PDFs');
+    const before = await setup(null, cms, readerInfo, null, null, undefined, null, root);
+    try {
+      const readerSid = await login(before);
+      assert.equal((await request(before.base, url, { headers: { cookie: readerSid } })).status, 404);
+      assert.equal((await request(before.base, `${url}/page/1.webp`, { headers: { cookie: readerSid } })).status, 404);
+      const html2 = await (await request(before.base, '/bbsinfo/contributions/', { headers: { cookie: readerSid } })).text();
+      const readerCsrf = /name="csrf" value="([a-f0-9]{64})"/.exec(html2)[1];
+      const form = new FormData();
+      form.set('csrf', readerCsrf);
+      form.set('title', 'Fremd.pdf');
+      form.set('file', new Blob([pdf], { type: 'application/pdf' }), 'fremd.pdf');
+      assert.equal((await request(before.base, '/bbsinfo/editor/files/upload', { method: 'POST', headers: { cookie: readerSid, origin: 'https://apps.school.example' }, body: form })).status, 403);
+    } finally { await new Promise((resolve) => before.app.close(resolve)); }
+    const headers = { cookie: sid, origin: 'https://apps.school.example', 'content-type': 'application/x-www-form-urlencoded' };
+    const editorPage = await request(editor.base, `${url}/page/1.webp`, { headers: { cookie: sid } });
+    assert.equal(editorPage.status, 200);
+    assert.equal(editorPage.headers.get('content-type'), 'image/webp');
+    assert.equal(editorPage.headers.get('cache-control'), 'private, max-age=86400');
+    assert.ok(readdirSync(root).some((name) => name.endsWith('.p1.webp')), 'Seite wird einmalig zwischengespeichert');
+    assert.equal((await request(editor.base, `${url}/page/2.webp`, { headers: { cookie: sid } })).status, 404);
+    assert.equal((await request(editor.base, `${url}/page/101.webp`, { headers: { cookie: sid } })).status, 404);
+    assert.equal((await request(editor.base, '/bbsinfo/editor/drafts', { method: 'POST', headers, body: new URLSearchParams({ csrf, title: 'Mit PDF', bodyHtml: `<p>Siehe <a href="${url}">Elternbrief</a></p>` }) })).status, 303);
+    assert.equal((await request(editor.base, '/bbsinfo/editor/drafts', { method: 'POST', headers, body: new URLSearchParams({ csrf, title: 'Nur Seite', bodyHtml: `<p>Der Plan:</p><p><img src="${url}/page/1.webp" alt="Plan"></p>` }) })).status, 303);
+    // Only the update with the embedded page is published: the page alone releases the PDF.
+    assert.equal((await request(editor.base, '/bbsinfo/editor/publish', { method: 'POST', headers, body: new URLSearchParams({ csrf, id: '2' }) })).status, 303);
+  } finally { await new Promise((resolve) => editor.app.close(resolve)); }
+  const reader = await setup(null, cms, readerInfo, null, null, undefined, null, root);
+  try {
+    const sid = await login(reader);
+    const updates = await (await request(reader.base, '/bbsinfo/updates/', { headers: { cookie: sid } })).text();
+    assert.ok(updates.includes(`<img class="pdf-page" loading="lazy" src="${url}/page/1.webp" alt="Plan" />`) || updates.includes(`<img class="pdf-page" loading="lazy" src="${url}/page/1.webp" alt="Plan">`), 'Seite steht im Lesefluss');
+    assert.doesNotMatch(updates, /Elternbrief/);
+    const opened = await request(reader.base, url, { headers: { cookie: sid } });
+    assert.equal(opened.status, 200);
+    assert.equal(opened.headers.get('content-type'), 'application/pdf');
+    assert.equal((await request(reader.base, `${url}/page/1.webp`, { headers: { cookie: sid } })).status, 200);
   } finally {
     await new Promise((resolve) => reader.app.close(resolve));
     rmSync(root, { recursive: true, force: true });

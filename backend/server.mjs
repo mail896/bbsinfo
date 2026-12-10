@@ -5,14 +5,15 @@ import { fileURLToPath } from 'node:url';
 import { provider } from './auth.mjs';
 import { identityFromInfo, validateSettings, verifiedDisplayNameFromInfo, verifiedUuidFromInfo } from './access.mjs';
 import { openArchiveStore } from './archive-store.mjs';
-import { openCmsStore, normalizeAuditFilters } from './cms-store.mjs';
+import { openCmsStore, normalizeAuditFilters, editorPdfFileName } from './cms-store.mjs';
 import { createAuditGapMarker } from './audit-gap-marker.mjs';
 import { checkAuditCapacity } from './audit-capacity.mjs';
 import { getSubmissionFile, parseSubmission, removeSubmissionFile, saveSubmissionFile, validateSubmissionRoot } from './submission-files.mjs';
 import { readMailConfig, sendIssueNotice, sendDigestTest, sendCollegiumIssue, colleagueDeliveryEnabled, subscriberDeliveryEnabled, subscriberRecipientAllowed, TEST_RECIPIENT } from './mail.mjs';
 import { dailyCutoffUtc, deliverVerifiedUpdates, isDailyMailWindow, isWeeklyMailWindow } from './notification-service.mjs';
 import { createIdmGroupVerifier, readIdmCredentials } from './idm-eligibility.mjs';
-import { renderIssuePdf } from './issue-pdf.mjs';
+import { editorPdfReferences, renderIssuePdf } from './issue-pdf.mjs';
+import { editorPdfPage } from './editor-pdf.mjs';
 import { countPdfPages, renderPdfPage } from './submission-preview.mjs';
 import { optimizeEditorUpload, renderEditorImageVariant } from './editor-image.mjs';
 import { cleanRichText, plainFromHtml } from './rich-text.mjs';
@@ -416,13 +417,14 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
       const mediaInlineMatch = /^\/bbsinfo\/media\/([1-9][0-9]*)\/inline$/.exec(path);
       const mediaPageMatch = /^\/bbsinfo\/media\/([1-9][0-9]*)\/page\/([1-9][0-9]*)\.webp$/.exec(path);
       const editorImageMatch = /^\/bbsinfo\/editor-images\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(path);
+      const editorFileMatch = /^\/bbsinfo\/editor-files\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/page\/([1-9][0-9]?|100)\.webp)?$/.exec(path);
       const updateDetailMatch = /^\/bbsinfo\/updates\/([1-9][0-9]*)$/.exec(path);
       const submissionsAvailable = cmsStore && submissionRoot;
       const imagesAvailable = cmsStore && editorImageRoot;
       const photosAvailable = cmsStore && photoRoot;
       const photoRoute = photosAvailable && path.startsWith(`${base}photos/`);
-      const cmsGet = cmsStore && (photoRoute || [base + 'updates/', base + 'notifications/', base + 'issues/', base + 'search/', base + 'contributions/', base + 'trash/', base + 'editor/', base + 'editor/issues/', base + 'editor/issue-sources', base + 'editor/templates/', base + 'editor/settings/', base + 'editor/digest/', base + 'audit/', base + 'audit/export.csv', base + 'stats/'].includes(path) || updateDetailMatch || issueMatch || issuePdfMatch || issueMailMatch || issueEditMatch || (submissionsAvailable && (path === `${base}submissions/` || submissionFileMatch || trashFileMatch || mediaMatch || mediaInlineMatch || mediaPageMatch)) || (imagesAvailable && editorImageMatch));
-      const cmsPost = cmsStore && (photoRoute || [base + 'notifications/save', base + 'contributions/save', base + 'contributions/delete', base + 'editor/contributions/delete', base + 'trash/restore', base + 'trash/purge-issue', base + 'editor/drafts', base + 'editor/update', base + 'editor/publish', base + 'editor/delete-update', base + 'editor/issues/create-publish', base + 'editor/issues/publish', base + 'editor/issues/delete', base + 'editor/issues/delete-draft', base + 'editor/templates/save', base + 'editor/settings/save', base + 'editor/settings/editors/add', base + 'editor/settings/editors/remove', base + 'editor/digest/send-test'].includes(path) || issueMailMatch || issueMailTestMatch || issueEditMatch || (imagesAvailable && path === `${base}editor/images/upload`) || (submissionsAvailable && [base + 'submissions/upload', base + 'submissions/replace', base + 'submissions/delete', base + 'editor/submissions/delete', base + 'submissions/take-over'].includes(path)));
+      const cmsGet = cmsStore && (photoRoute || [base + 'updates/', base + 'notifications/', base + 'issues/', base + 'search/', base + 'contributions/', base + 'trash/', base + 'editor/', base + 'editor/issues/', base + 'editor/issue-sources', base + 'editor/templates/', base + 'editor/settings/', base + 'editor/digest/', base + 'audit/', base + 'audit/export.csv', base + 'stats/'].includes(path) || updateDetailMatch || issueMatch || issuePdfMatch || issueMailMatch || issueEditMatch || (submissionsAvailable && (path === `${base}submissions/` || submissionFileMatch || trashFileMatch || mediaMatch || mediaInlineMatch || mediaPageMatch)) || (imagesAvailable && (editorImageMatch || editorFileMatch)));
+      const cmsPost = cmsStore && (photoRoute || [base + 'notifications/save', base + 'contributions/save', base + 'contributions/delete', base + 'editor/contributions/delete', base + 'trash/restore', base + 'trash/purge-issue', base + 'editor/drafts', base + 'editor/update', base + 'editor/publish', base + 'editor/delete-update', base + 'editor/issues/create-publish', base + 'editor/issues/publish', base + 'editor/issues/delete', base + 'editor/issues/delete-draft', base + 'editor/templates/save', base + 'editor/settings/save', base + 'editor/settings/editors/add', base + 'editor/settings/editors/remove', base + 'editor/digest/send-test'].includes(path) || issueMailMatch || issueMailTestMatch || issueEditMatch || (imagesAvailable && (path === `${base}editor/images/upload` || path === `${base}editor/files/upload`)) || (submissionsAvailable && [base + 'submissions/upload', base + 'submissions/replace', base + 'submissions/delete', base + 'editor/submissions/delete', base + 'submissions/take-over'].includes(path)));
       if (((path === base || (archiveStore && (path === archivePath || pdfMatch || thumbnailMatch)) || cmsGet) && (req.method === 'GET' || req.method === 'HEAD')) || (cmsPost && req.method === 'POST')) {
         const sid = c[sessionCookie];
         const session = sessions.get(sid);
@@ -522,7 +524,15 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
           if (issuePdfMatch) {
             const issue = await cmsStore.getPublishedIssue(issuePdfMatch[1]);
             if (!issue) return send(404, page('Nicht gefunden', '<section><h1>Ausgabe nicht gefunden</h1></section>'));
-            const pdf = req.method === 'HEAD' ? null : await renderIssuePdf(issue, editorImageRoot, submissionRoot);
+            let pdf = null;
+            if (req.method !== 'HEAD') {
+              const documents = [];
+              for (const storedName of editorPdfReferences(issue)) {
+                const document = await cmsStore.getEditorImage(storedName);
+                if (document?.mediaType === 'application/pdf') documents.push(document.storedName);
+              }
+              pdf = await renderIssuePdf(issue, editorImageRoot, submissionRoot, documents);
+            }
             if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'issue.pdf', 'issue', issuePdfMatch[1]);
             res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Disposition': `attachment; filename="BBS-Info-${issue.number}.pdf"`, ...(pdf ? { 'Content-Length': pdf.length } : {}) });
             return res.end(pdf);
@@ -640,7 +650,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
           }
           if (editorImageMatch) {
             const image = await cmsStore.getEditorImage(editorImageMatch[1]);
-            if (!image || (!identity.editor && image.uploadedBy !== identity.uuid && !(await cmsStore.isEditorImagePublished(image.storedName)))) return send(404, page('Nicht gefunden', '<section><h1>Bild nicht gefunden</h1></section>'));
+            if (!image || image.mediaType === 'application/pdf' || (!identity.editor && image.uploadedBy !== identity.uuid && !(await cmsStore.isEditorImagePublished(image.storedName)))) return send(404, page('Nicht gefunden', '<section><h1>Bild nicht gefunden</h1></section>'));
             const file = await getSubmissionFile(editorImageRoot, image.storedName);
             if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'image.view', 'image', image.id);
             const variantWidth = url.searchParams.get('w');
@@ -657,6 +667,26 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
               return res.end(req.method === 'HEAD' ? null : resized);
             }
             res.writeHead(200, { 'Content-Type': image.mediaType, 'Content-Length': file.size, 'Content-Disposition': 'inline' });
+            if (req.method === 'HEAD') return res.end();
+            createReadStream(file.path).on('error', () => res.destroy()).pipe(res);
+            return;
+          }
+          if (editorFileMatch) {
+            const document = await cmsStore.getEditorImage(editorFileMatch[1]);
+            if (!document || document.mediaType !== 'application/pdf' || (!identity.editor && document.uploadedBy !== identity.uuid && !(await cmsStore.isEditorImagePublished(document.storedName, document.mediaType)))) return send(404, page('Nicht gefunden', '<section><h1>PDF nicht gefunden</h1></section>'));
+            if (editorFileMatch[2]) {
+              // Page previews shown in the reading flow; opening the document is audited once with its first page.
+              const pageNumber = Number(editorFileMatch[2]);
+              if (req.method === 'GET' && pageNumber === 1) await cmsStore.recordAudit(identity.uuid, 'editor_pdf.view', 'editor_pdf', document.id);
+              const image = await editorPdfPage(editorImageRoot, document.storedName, pageNumber);
+              if (!image) return send(404, page('Nicht gefunden', '<section><h1>Seite nicht gefunden</h1></section>'));
+              res.writeHead(200, { 'Content-Type': 'image/webp', 'Content-Length': image.length, 'Cache-Control': 'private, max-age=86400' });
+              return res.end(req.method === 'HEAD' ? null : image);
+            }
+            const file = await getSubmissionFile(editorImageRoot, document.storedName);
+            if (req.method === 'GET') await cmsStore.recordAudit(identity.uuid, 'editor_pdf.view', 'editor_pdf', document.id);
+            const asciiName = document.fileName.replace(/[^A-Za-z0-9._ -]/g, '_');
+            res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': file.size, 'Content-Disposition': `inline; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(document.fileName)}` });
             if (req.method === 'HEAD') return res.end();
             createReadStream(file.path).on('error', () => res.destroy()).pipe(res);
             return;
@@ -699,6 +729,27 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
           }
           if (cmsPost) {
             if (![`${base}notifications/save`, `${base}contributions/save`, `${base}contributions/delete`, `${base}trash/restore`, `${base}editor/images/upload`, `${base}submissions/upload`, `${base}submissions/replace`, `${base}submissions/delete`].includes(path) && !identity.editor) return denyProtectedAccess(identity, path.startsWith(`${base}editor/issues/`) ? 'editor.issues' : 'editor');
+            if (path === `${base}editor/files/upload`) {
+              if (req.headers.origin !== origin) return send(403, page('Zugriff verweigert', '<section><h1>Zugriff verweigert</h1></section>'));
+              let upload;
+              try { upload = await parseSubmission(req); } catch { return send(400, page('Ungültiges PDF', '<section><h1>Bitte ein PDF bis 10 MB wählen.</h1></section>')); }
+              if (!sameToken(upload.csrf, session.csrf)) return send(403, page('Zugriff verweigert', '<section><h1>Zugriff verweigert</h1></section>'));
+              const fileName = editorPdfFileName(upload.title);
+              if (upload.mediaType !== 'application/pdf' || !fileName) return send(400, page('Ungültiges PDF', '<section><h1>Bitte eine PDF-Datei bis 10 MB wählen.</h1></section>'));
+              const storedName = await saveSubmissionFile(editorImageRoot, upload.data);
+              let pages;
+              try {
+                // Only PDFs that the issue renderer can read and merge are accepted.
+                pages = await countPdfPages((await getSubmissionFile(editorImageRoot, storedName)).path);
+              } catch {
+                await removeSubmissionFile(editorImageRoot, storedName);
+                return send(400, page('Ungültiges PDF', '<section><h1>Das PDF konnte nicht gelesen werden oder hat mehr als 100 Seiten.</h1></section>'));
+              }
+              try { await cmsStore.createEditorImage(identity.uuid, storedName, 'application/pdf', upload.data.length, fileName); }
+              catch (error) { await removeSubmissionFile(editorImageRoot, storedName); throw error; }
+              res.writeHead(201, { 'Content-Type': 'application/json; charset=utf-8' });
+              return res.end(JSON.stringify({ url: `${base}editor-files/${storedName}`, name: fileName, pages }));
+            }
             if (path === `${base}editor/images/upload`) {
               if (req.headers.origin !== origin) return send(403, page('Zugriff verweigert', '<section><h1>Zugriff verweigert</h1></section>'));
               let upload;

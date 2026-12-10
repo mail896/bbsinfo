@@ -38,7 +38,8 @@ export function cleanRichText(input, maxText = 20000) {
         return { tagName, attribs: { src: attribs.src, alt: attribs.alt || '', ...(safeWidth ? { style: `width: ${safeWidth}px` } : {}) } };
       },
     },
-    exclusiveFilter: (frame) => frame.tag === 'img' && !/^\/bbsinfo\/editor-images\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(frame.attribs.src || ''),
+    // Only protected editor images and page previews of editor PDFs may be embedded.
+    exclusiveFilter: (frame) => frame.tag === 'img' && !/^\/bbsinfo\/(?:editor-images\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|editor-files\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/page\/(?:[1-9][0-9]?|100)\.webp)$/i.test(frame.attribs.src || ''),
   }).trim();
   const plain = plainFromHtml(html);
   if (!plain || plain.length > maxText) throw new Error('Text fehlt oder ist zu lang.');

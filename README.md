@@ -2,14 +2,14 @@
 
 [English](README.en.md) · [Projektseite mit Demo-Screenshots](https://mail896.github.io/bbsinfo/)
 
-**Version 1.5.1** · 10. Dezember 2026 · Idee und Konzeption: Marc Schulz
+**Version 1.6.0** · 10. Dezember 2026 · Idee und Konzeption: Marc Schulz
 
 BBS Info bündelt schulinterne Neuigkeiten für das Kollegium. Es verbindet kurze laufende Beiträge, nummerierte Ausgaben und ein historisches PDF-Archiv in einer geschützten Anwendung. Der Quellcode ist öffentlich; Beiträge, Steckbriefe, Fotos, Archiv-PDFs, Suchprotokolle und Zugangsdaten sind es nicht.
 
 ## Funktionen
 
 - IServ-Anmeldung mit Kollegiumsprüfung, getrennten Rollen für Lesende, Redaktion und Administration.
-- Laufende Beiträge mit Entwürfen, rich-text-Editor, Bildern und frei bearbeitbaren Textbausteinen.
+- Laufende Beiträge mit Entwürfen, rich-text-Editor, Bildern, eingebetteten PDF-Dokumenten und frei bearbeitbaren Textbausteinen; PDF-Seiten erscheinen im Lesefluss und im Ausgaben-PDF an ihrer Stelle im Text.
 - Eigene Beiträge und Steckbriefe des Kollegiums mit redaktioneller Übernahme.
 - Nummerierte Ausgaben aus eigenen Texten und ausgewählten Beiträgen; eingebettete Steckbriefe, freigegebene Library-Bilder, Webansicht und PDF-Download.
 - Geschützte Fotolibrary: Kolleginnen und Kollegen reichen Bilderordner im persönlichen Bereich mit Uploadfortschritt privat ein und können unterbrochene Uploads durch erneute Ordnerwahl mit Inhaltsabgleich fortsetzen; die Redaktion übernimmt ausgewählte Originale in gemeinsame Alben und wählt das Titelbild. Bei Ergänzungen zeigt die Sichtung nur die Angaben des vorhandenen Albums. Leere, gesichtete Fotoeinreichungen werden aus der persönlichen Liste ausgeblendet. Die Fotoansicht stellt Kommentare vor die kompakten, nur redaktionellen Korrekturwerkzeuge. Sichtbare Albumvorschauen werden bevorzugt angefordert; freigegebene Vorschaubilder nutzen 24 Stunden privaten Browsercache und werden danach bei erneuter Zugriffsprüfung validiert. Foto-Dateinamen mit Umlauten bleiben beim Upload korrekt. Jahresauswahl, paginierte Albumübersicht, Suche nach freigegebenen Alben, Vorschauen, namentliche Kommentare, Album-ZIP mit Herkunftsliste und auditierte Zugriffe sind enthalten.

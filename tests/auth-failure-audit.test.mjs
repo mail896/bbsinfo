@@ -71,7 +71,7 @@ test('Readiness verlangt die Migration für anonyme Audit-Ereignisse', async () 
       async query(sql) {
         if (sql.includes('information_schema.tables')) return [{ n: sql.includes('photo_albums') ? 7 : 21 }];
         if (sql.includes('information_schema.columns')) {
-          if (sql.includes('source_photo_id')) return [{ n: 4 }];
+          if (sql.includes('source_photo_id')) return [{ n: 5 }];
           assert.match(sql, /audit_events' AND column_name = 'actor_uuid' AND is_nullable = 'YES'/);
           return [{ n: nullable ? 16 : 15 }];
         }

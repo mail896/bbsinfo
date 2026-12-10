@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createCmsStore } from '../backend/cms-store.mjs';
+import { createCmsStore, editorPdfFileName } from '../backend/cms-store.mjs';
 
 const actor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 
@@ -336,4 +336,54 @@ test('Versandstatus mehrerer Ausgaben kommt aus einer parametrisierten Abfrage',
   assert.equal((await store.issueMailStatuses([])).size, 0);
   assert.equal(queries.length, 0);
   await assert.rejects(store.issueMailStatuses(['x']));
+});
+
+test('Redaktions-PDF: Dateiname wird bereinigt, Größe und Typ geprüft, Freigabe über Link oder eingebettete Seite', async () => {
+  assert.equal(editorPdfFileName('C:\\Pfad\\Elternbrief.PDF'), 'Elternbrief.pdf');
+  assert.equal(editorPdfFileName('../../etc/passwd'), 'passwd.pdf');
+  assert.equal(editorPdfFileName('Plan "neu" <final>.pdf'), 'Plan neu final.pdf');
+  assert.equal(editorPdfFileName('Zeile\nUmbruch.pdf'), 'ZeileUmbruch.pdf');
+  assert.equal(editorPdfFileName('.pdf'), null);
+  assert.equal(editorPdfFileName('...'), null);
+  assert.equal(editorPdfFileName(''), null);
+  assert.equal(editorPdfFileName(`${'x'.repeat(300)}.pdf`).length, 194);
+  const statements = [];
+  const connection = {
+    async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+    async query(sql, params) { statements.push({ sql, params }); return sql.startsWith('INSERT INTO editor_images') ? { insertId: 12 } : { affectedRows: 1 }; },
+  };
+  const queries = [];
+  const store = createCmsStore({ async getConnection() { return connection; }, async query(sql, params) { queries.push({ sql, params }); return [{ allowed: 1 }]; } });
+  const name = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  await store.createEditorImage(actor, name, 'application/pdf', 9 * 1024 * 1024, 'Elternbrief.pdf');
+  const insert = statements.find(({ sql }) => sql.startsWith('INSERT INTO editor_images'));
+  assert.deepEqual(insert.params, [name, 'application/pdf', 9 * 1024 * 1024, 'Elternbrief.pdf', actor]);
+  const auditRow = statements.find(({ sql }) => sql.startsWith('INSERT INTO audit_events'));
+  assert.deepEqual(auditRow.params.slice(1), ['editor_pdf.upload', 'editor_pdf', '12', 'Elternbrief.pdf']);
+  await assert.rejects(store.createEditorImage(actor, name, 'application/pdf', 11 * 1024 * 1024, 'Gross.pdf'), /Redaktionsbild/);
+  await assert.rejects(store.createEditorImage(actor, name, 'application/pdf', 100, '../x.pdf'), /Dateiname/);
+  await assert.rejects(store.createEditorImage(actor, name, 'application/pdf', 100, null), /Dateiname/);
+  await assert.rejects(store.createEditorImage(actor, name, 'image/png', 4 * 1024 * 1024), /Redaktionsbild/);
+  await assert.rejects(store.createEditorImage(actor, name, 'image/png', 100, 'Bild.pdf'), /Dateiname/);
+  await store.createEditorImage(actor, name, 'image/png', 100);
+  assert.equal(statements.filter(({ sql }) => sql.startsWith('INSERT INTO editor_images')).at(-1).params[3], null);
+  assert.equal(await store.isEditorImagePublished(name, 'application/pdf'), true);
+  assert.deepEqual(queries.at(-1).params, Array(4).fill(`/bbsinfo/editor-files/${name}`));
+  await store.isEditorImagePublished(name);
+  assert.deepEqual(queries.at(-1).params, Array(4).fill(`src="/bbsinfo/editor-images/${name}"`));
+});
+
+test('Readiness verlangt die Migration für Redaktions-PDFs', async () => {
+  const pool = (columns) => ({
+    async query(sql) {
+      if (sql.includes('information_schema.tables')) return [{ n: sql.includes('photo_albums') ? 7 : 21 }];
+      if (sql.includes('information_schema.columns')) {
+        if (sql.includes('source_photo_id')) { assert.match(sql, /column_name IN \('source_photo_id', 'file_name'\)/); return [{ n: columns }]; }
+        return [{ n: 16 }];
+      }
+      return [];
+    },
+  });
+  await assert.rejects(createCmsStore(pool(4)).ready(), /Datenbankspalten fehlen/);
+  await createCmsStore(pool(5)).ready();
 });
