@@ -315,3 +315,25 @@ test('Redaktionsliste erkennt über die Serverkonfiguration aktive Konten an ihr
   assert.ok((await store.listEditorGrants([])).every((grant) => grant.configured === false));
   assert.equal(queries.length, 1);
 });
+
+test('Versandstatus mehrerer Ausgaben kommt aus einer parametrisierten Abfrage', async () => {
+  const queries = [];
+  const pool = {
+    async query(sql, params) {
+      queries.push({ sql, params });
+      return [{ number: 93, status: 'sent' }];
+    },
+  };
+  const store = createCmsStore(pool);
+  const statuses = await store.issueMailStatuses([93, 94, '93']);
+  assert.equal(statuses.get(93), 'sent');
+  assert.equal(statuses.get(94), undefined);
+  assert.deepEqual(queries[0].params, [93, 94]);
+  assert.match(queries[0].sql, /IN \(\?,\?\)/);
+  assert.equal(await store.issueMailStatus(93), 'sent');
+  assert.equal(await store.issueMailStatus(95), null);
+  queries.length = 0;
+  assert.equal((await store.issueMailStatuses([])).size, 0);
+  assert.equal(queries.length, 0);
+  await assert.rejects(store.issueMailStatuses(['x']));
+});

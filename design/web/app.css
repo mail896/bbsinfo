@@ -1219,6 +1219,13 @@ legend {
   color: #1c2936;
 }
 
+/* Mail headings take their colour from the mail markup, as in a mail client, not from the page theme. */
+.digest-mail-preview h1,
+.digest-mail-preview h2,
+.digest-mail-preview h3 {
+  color: inherit;
+}
+
 .subsection-title {
   margin-top: 30px;
 }

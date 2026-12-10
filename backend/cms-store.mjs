@@ -294,6 +294,13 @@ async function reserveIssueNumber(conn) {
 
 export function createCmsStore(pool, { auditGapMarker = null } = {}) {
   const transact = (work, auditRequired = false) => transaction(pool, work, auditGapMarker, auditRequired);
+  const issueMailStatuses = async (numbers) => {
+    const valid = [...new Set(numbers.map(validUpdateId))];
+    if (!valid.length) return new Map();
+    if (valid.length > 100) throw new Error('Zu viele Ausgaben.');
+    const rows = await pool.query(`SELECT i.number, im.status FROM issue_mail_delivery im JOIN issues i ON i.id = im.issue_id WHERE i.number IN (${valid.map(() => '?').join(',')}) AND i.status = 'published' AND i.deleted_at IS NULL`, valid);
+    return new Map(rows.map((row) => [Number(row.number), row.status]));
+  };
   return {
     ...photoStoreMethods(pool, transact, audit, writeAudit),
     async ready() {
@@ -751,9 +758,9 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       }
     },
     async issueMailStatus(number) {
-      const rows = await pool.query("SELECT im.status FROM issue_mail_delivery im JOIN issues i ON i.id = im.issue_id WHERE i.number = ? AND i.status = 'published' AND i.deleted_at IS NULL", [validUpdateId(number)]);
-      return rows[0]?.status || null;
+      return (await issueMailStatuses([number])).get(validUpdateId(number)) || null;
     },
+    issueMailStatuses,
     async startIssueMail(actor, number) {
       const uuid = validActor(actor);
       const n = validUpdateId(number);

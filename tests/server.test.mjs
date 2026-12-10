@@ -216,6 +216,7 @@ function fakeCmsStore() {
     async hasIssueDrafts() { return issueDrafts.length > 0; },
     async getPublishedIssue(number) { return issues.find((issue) => issue.number === Number(number)) || null; },
     async issueMailStatus(number) { return issueMail.get(Number(number)) || null; },
+    async issueMailStatuses(numbers) { return new Map(numbers.map(Number).filter((n) => issueMail.has(n)).map((n) => [n, issueMail.get(n)])); },
     async startIssueMail(actor, number) { const n = Number(number); if (!issues.some((issue) => issue.number === n) || issueMail.has(n)) return false; issueMail.set(n, 'sending'); events.push({ actor, action: 'issue.mail_start' }); return true; },
     async finishIssueMail(actor, number, sent) { issueMail.set(Number(number), sent ? 'sent' : 'uncertain'); events.push({ actor, action: sent ? 'issue.mail_sent' : 'issue.mail_uncertain' }); },
     async createIssueDraft(actor, title, body, schoolYear, period, updateIds, bodyHtml = null) { const id = issueDrafts.length + issues.length + 1; issueDrafts.push({ id, title, body, bodyHtml, schoolYear, period, updateIds }); events.push({ actor, action: 'issue.create' }); return id; },
@@ -1216,15 +1217,22 @@ test('Freigegebener Kollegiumsversand: Veröffentlichen sendet nichts, nur die R
     const headers = { cookie: sid, origin: 'https://apps.school.example', 'content-type': 'application/x-www-form-urlencoded' };
     const publish = await request(fixture.base, '/bbsinfo/editor/issues/create-publish', { method: 'POST', headers, body: new URLSearchParams({ csrf, title: 'Erste echte Ausgabe', body: 'Text' }) });
     assert.equal(publish.status, 303);
-    assert.equal(publish.headers.get('location'), '/bbsinfo/?mailTest=collegium_ready');
+    assert.equal(publish.headers.get('location'), '/bbsinfo/editor/issues/93/mail');
     assert.deepEqual(tests, []);
     assert.deepEqual(live, []);
     assert.ok(!cms.events.some((event) => /^issue\.mail/.test(event.action)));
     assert.match(await (await request(fixture.base, '/bbsinfo/?mailTest=collegium_ready', { headers: { cookie: sid } })).text(), /Es wurde keine Mail versendet/);
     const preview = await (await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { headers: { cookie: sid } })).text();
-    assert.ok(preview.includes(`<strong>Empfänger:</strong> ${mailConfig.issueRecipient}`));
+    assert.match(preview, /Mail an das Kollegium: BBS Info 93/);
+    assert.match(preview, /Noch nicht an das Kollegium versendet/);
+    assert.ok(preview.includes(`Empfänger: ${mailConfig.issueRecipient}.`));
     assert.doesNotMatch(preview, /Testempfänger|Testmail an Marc senden|mail-test/);
-    assert.match(preview, /Ausgabe an Kollegium senden/);
+    assert.ok(preview.indexOf('Ausgabe an Kollegium senden') < preview.indexOf('<h2>Vorschau</h2>'), 'Versand steht über der Vorschau');
+    assert.equal((preview.match(/action="\/bbsinfo\/editor\/issues\/93\/mail"/g) || []).length, 1);
+    const listBefore = await (await request(fixture.base, '/bbsinfo/editor/issues/', { headers: { cookie: sid } })).text();
+    assert.match(listBefore, /<p class="meta">Noch nicht an das Kollegium versendet<\/p>/);
+    assert.match(listBefore, /href="\/bbsinfo\/editor\/issues\/93\/mail">Mail an Kollegium<\/a>/);
+    assert.deepEqual(live, []);
     assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail-test', { method: 'POST', headers, body: new URLSearchParams({ csrf, confirm: '93' }) })).status, 409);
     assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { method: 'POST', headers, body: new URLSearchParams({ csrf }) })).status, 400);
     assert.deepEqual(tests, []);
@@ -1235,6 +1243,10 @@ test('Freigegebener Kollegiumsversand: Veröffentlichen sendet nichts, nur die R
     assert.equal((await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { method: 'POST', headers, body: new URLSearchParams({ csrf, confirm: '93' }) })).status, 409);
     assert.deepEqual(live, [93]);
     assert.deepEqual(tests, []);
+    const sentPage = await (await request(fixture.base, '/bbsinfo/editor/issues/93/mail', { headers: { cookie: sid } })).text();
+    assert.match(sentPage, /An das Kollegium versendet\./);
+    assert.doesNotMatch(sentPage, /Ausgabe an Kollegium senden|Zurück zum Versand/);
+    assert.match(await (await request(fixture.base, '/bbsinfo/editor/issues/', { headers: { cookie: sid } })).text(), /<p class="meta">An das Kollegium versendet<\/p>/);
     const settingsHtml = await (await request(fixture.base, '/bbsinfo/editor/settings/?tab=issues', { headers: { cookie: sid } })).text();
     assert.match(settingsHtml, /Die Redaktion startet den Versand an das Kollegium/);
   } finally {
