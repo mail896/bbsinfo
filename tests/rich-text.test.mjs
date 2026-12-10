@@ -41,3 +41,13 @@ test('Bildbreite bleibt nach Speichern und erneutem Rendern erhalten', () => {
   assert.match(rendered.html, /style="width:\s*320px"/);
   assert.doesNotMatch(rendered.html, /height:|position:|onload=/);
 });
+
+test('Nur Seitenvorschauen von Redaktions-PDFs dürfen zusätzlich als Bild im Text stehen', () => {
+  const id = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const keep = cleanRichText(`<p>Plan</p><p><img src="/bbsinfo/editor-files/${id}/page/1.webp" alt="S1"><img src="/bbsinfo/editor-files/${id}/page/100.webp" alt="S100"></p>`).html;
+  assert.match(keep, new RegExp(`src="/bbsinfo/editor-files/${id}/page/1.webp"`));
+  assert.match(keep, new RegExp(`src="/bbsinfo/editor-files/${id}/page/100.webp"`));
+  for (const src of [`/bbsinfo/editor-files/${id}`, `/bbsinfo/editor-files/${id}/page/101.webp`, `/bbsinfo/editor-files/${id}/page/0.webp`, `/bbsinfo/editor-files/${id}/page/1.png`, `https://example.org/bbsinfo/editor-files/${id}/page/1.webp`, `/bbsinfo/editor-files/../x/page/1.webp`]) {
+    assert.doesNotMatch(cleanRichText(`<p>Text</p><img src="${src}">`).html, /<img/, src);
+  }
+});

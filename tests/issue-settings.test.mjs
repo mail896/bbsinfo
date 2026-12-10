@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { defaultAppSettings, validateAppSettings } from '../backend/app-settings.mjs';
 import { issueNotice } from '../backend/mail.mjs';
-import { renderIssuePdf } from '../backend/issue-pdf.mjs';
+import { editorPdfReferences, renderIssuePdf } from '../backend/issue-pdf.mjs';
 import { countPdfPages, renderPdfPage } from '../backend/submission-preview.mjs';
 
 test('Mailvorlage wird ersetzt und Kopfzeilen bleiben einzeilig', () => {
@@ -83,5 +83,44 @@ test('Großes Redaktionsbild bläht die Ausgaben-PDF nicht unnötig auf', async 
     assert.equal(generated.status, 0);
     const pdf = await renderIssuePdf({ number: 93, title: 'Bildtest', updates: [], attachments: [], bodyHtml: `<p><img src="/bbsinfo/editor-images/${name}" style="width:420px"></p>` }, root);
     assert.ok(pdf.length < 3 * 1024 * 1024, `Ausgaben-PDF ist ${pdf.length} Byte groß`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test('Eingebettete PDF-Seiten stehen im Ausgaben-PDF als echte Seiten an ihrer Stelle im Text', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'bbsinfo-editor-pdf-issue-'));
+  const brief = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const plan = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const fremd = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+  const page = (name, number) => `<p><img src="/bbsinfo/editor-files/${name}/page/${number}.webp" alt="Seite"></p>`;
+  try {
+    const issue = {
+      number: 94, title: 'Mit Dokumenten', attachments: [], contributions: [],
+      bodyHtml: `<p>Vor dem Brief</p><p><a href="/bbsinfo/editor-files/${brief}">Brief.pdf</a></p>${page(brief, 2)}${page(brief, 1)}<p>Nach dem Brief</p>${page(fremd, 1)}`,
+      updates: [{ title: 'Termine', bodyHtml: `<p>Plan folgt</p>${page(plan, 1)}<p>Schluss</p>` }],
+    };
+    assert.deepEqual(editorPdfReferences(issue), [brief, fremd, plan]);
+    assert.deepEqual(editorPdfReferences({ bodyHtml: `<p><a href="/bbsinfo/editor-files/${brief}">nur Link</a></p>` }), []);
+    const many = Array.from({ length: 21 }, (_, i) => page(`${String(i).padStart(8, '0')}-aaaa-4aaa-8aaa-aaaaaaaaaaaa`, 1)).join('');
+    assert.throws(() => editorPdfReferences({ bodyHtml: many }), /Zu viele PDF-Dokumente/);
+    const twoPages = await renderIssuePdf({ number: 1, title: 'Brief', updates: [], attachments: [], bodyHtml: `<p>Briefseite eins</p><p>${'Text '.repeat(900)}</p><p>Briefseite zwei Ende</p>` }, null);
+    writeFileSync(join(root, brief), twoPages, { mode: 0o600 });
+    writeFileSync(join(root, plan), await renderIssuePdf({ number: 2, title: 'Plan', updates: [], attachments: [], body: 'Planseite' }, null), { mode: 0o600 });
+    const briefPath = join(root, 'brief-check.pdf');
+    writeFileSync(briefPath, twoPages);
+    assert.equal(await countPdfPages(briefPath), 2);
+    // fremd is not a verified document and must be ignored instead of read from disk.
+    const combined = await renderIssuePdf(issue, root, null, [brief, plan]);
+    const output = join(root, 'ausgabe.pdf');
+    writeFileSync(output, combined);
+    const extracted = spawnSync('/usr/bin/python3', ['-I', '-c', 'from pypdf import PdfReader; import sys; r = PdfReader(sys.argv[1]); print("\\n=====\\n".join(" ".join((p.extract_text() or "").split()) for p in r.pages)); print("LINKS", [a.get_object()["/A"]["/URI"] for p in r.pages for a in (p.get("/Annots") or []) if "/A" in a.get_object()])', output], { encoding: 'utf8' });
+    assert.equal(extracted.status, 0, extracted.stderr);
+    const pages = extracted.stdout.split('\n=====\n');
+    const at = (text) => pages.findIndex((content) => content.includes(text));
+    assert.ok(at('Vor dem Brief') < at('Briefseite zwei Ende'), 'Brief folgt auf den Text davor');
+    assert.ok(at('Briefseite zwei Ende') < at('Briefseite eins'), 'Seiten in der Reihenfolge des Editors');
+    assert.ok(at('Briefseite eins') < at('Nach dem Brief'), 'Text danach beginnt nach den eingefügten Seiten');
+    assert.ok(at('Plan folgt') < at('Planseite') && at('Planseite') < at('Schluss'));
+    assert.equal(pages.filter((content) => content.includes('Briefseite eins')).length, 1);
+    assert.match(extracted.stdout, new RegExp(`'https://[a-z0-9.-]+/bbsinfo/editor-files/${brief}'`), 'interne Links sind im PDF klickbar');
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

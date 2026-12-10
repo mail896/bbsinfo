@@ -132,6 +132,52 @@
     });
   });
 
+  document.querySelectorAll('[data-pdf-editor]').forEach((input) => {
+    input.addEventListener('change', async () => {
+      const file = input.files?.[0];
+      if (!file) return;
+      const status = input.parentElement.querySelector('.pdf-upload-status');
+      const textarea = document.getElementById(input.dataset.pdfEditor);
+      const csrf = textarea?.form?.querySelector('input[name="csrf"]')?.value;
+      if (!textarea || !csrf || file.size > 10 * 1024 * 1024 || (file.type && file.type !== 'application/pdf') || !/\.pdf$/i.test(file.name)) {
+        status.textContent = 'Bitte eine PDF-Datei bis 10 MB wählen.';
+        input.value = '';
+        return;
+      }
+      status.textContent = 'PDF wird hochgeladen …';
+      input.disabled = true;
+      try {
+        const body = new FormData();
+        body.set('csrf', csrf);
+        body.set('title', file.name.slice(0, 200));
+        body.set('file', file);
+        const response = await fetch('/bbsinfo/editor/files/upload', { method: 'POST', body, credentials: 'same-origin' });
+        if (!response.ok) throw new Error(response.status === 400 ? 'ungültig' : 'Upload fehlgeschlagen');
+        const result = await response.json();
+        if (!/^\/bbsinfo\/editor-files\/[0-9a-f-]{36}$/.test(result.url) || typeof result.name !== 'string' || !Number.isSafeInteger(result.pages) || result.pages < 1 || result.pages > 100) throw new Error('Ungültige Antwort');
+        const link = document.createElement('a');
+        link.href = result.url;
+        link.textContent = result.name;
+        let html = `<p>${link.outerHTML}</p>`;
+        for (let page = 1; page <= result.pages; page++) {
+          const image = document.createElement('img');
+          image.src = `${result.url}/page/${page}.webp`;
+          image.alt = `${result.name} – Seite ${page}`;
+          html += `<p>${image.outerHTML}</p>`;
+        }
+        const editor = editors.get(textarea.id);
+        if (editor) { editor.s.insertHTML(html); editor.focus(); }
+        else { textarea.value += html; textarea.focus(); }
+        status.textContent = `PDF mit ${result.pages} ${result.pages === 1 ? 'Seite' : 'Seiten'} eingefügt. Nicht benötigte Seiten kannst du im Editor löschen. Bitte den Beitrag speichern.`;
+      } catch (error) {
+        status.textContent = error.message === 'ungültig' ? 'Das PDF wurde nicht angenommen (höchstens 10 MB und 100 Seiten, nicht beschädigt).' : 'PDF konnte nicht eingefügt werden. Bitte erneut versuchen.';
+      } finally {
+        input.value = '';
+        input.disabled = false;
+      }
+    });
+  });
+
   document.querySelectorAll('[data-library-picker]').forEach((picker) => {
     const target = picker.dataset.libraryPicker;
     const search = picker.querySelector('[data-library-search]');

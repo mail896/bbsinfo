@@ -40,6 +40,7 @@ function editorHtml(row) {
 function renderBody(row) {
   if (!row.bodyHtml) return `<p class="pre-wrap">${htmlEscape(row.body || '')}</p>`;
   const markup = cleanRichText(row.bodyHtml, 40000).html.replace(/<img\b[^>]*>/g, (tag) => {
+    if (/\bsrc="\/bbsinfo\/editor-files\/[0-9a-f-]{36}\/page\/\d{1,3}\.webp"/i.test(tag)) return tag.replace('<img ', '<img class="pdf-page" loading="lazy" ');
     const source = /\bsrc="(\/bbsinfo\/editor-images\/[0-9a-f-]{36})"/i.exec(tag)?.[1];
     if (!source) return tag;
     const displayWidth = Number(/\bstyle="width:\s*(\d+)px"/i.exec(tag)?.[1] || 420);
@@ -76,7 +77,7 @@ function templateSources(templates) {
 }
 
 function imagePicker(target) {
-  return `<div class="editor-image-picker"><label for="image-${target}">Bild in den Text einfügen (JPEG, PNG oder WebP, höchstens 3 MB; wird beim Hochladen optimiert)</label><input id="image-${target}" type="file" accept="image/jpeg,image/png,image/webp" data-image-editor="${target}"><span class="image-upload-status" role="status" aria-live="polite"></span><details data-library-picker="${target}"><summary>Bild aus der Fotolibrary einfügen</summary><label>Freigegebene Bilder suchen<input type="search" maxlength="100" data-library-search placeholder="Album oder Dateiname"></label><button type="button" class="secondary" data-library-find>Suche</button><div data-library-results role="status"></div></details></div>`;
+  return `<div class="editor-image-picker editor-pdf-picker"><label for="pdf-${target}">PDF einfügen (höchstens 10 MB und 100 Seiten; alle Seiten erscheinen im Text, nicht benötigte kannst du löschen)</label><input id="pdf-${target}" type="file" accept="application/pdf,.pdf" data-pdf-editor="${target}"><span class="pdf-upload-status" role="status" aria-live="polite"></span></div><div class="editor-image-picker"><label for="image-${target}">Bild in den Text einfügen (JPEG, PNG oder WebP, höchstens 3 MB; wird beim Hochladen optimiert)</label><input id="image-${target}" type="file" accept="image/jpeg,image/png,image/webp" data-image-editor="${target}"><span class="image-upload-status" role="status" aria-live="polite"></span><details data-library-picker="${target}"><summary>Bild aus der Fotolibrary einfügen</summary><label>Freigegebene Bilder suchen<input type="search" maxlength="100" data-library-search placeholder="Album oder Dateiname"></label><button type="button" class="secondary" data-library-find>Suche</button><div data-library-results role="status"></div></details></div>`;
 }
 
 export function landing(message = '') {
@@ -359,7 +360,7 @@ const actionLabels = {
   'subscription.enable': 'Benachrichtigungen eingeschaltet', 'subscription.disable': 'Benachrichtigungen ausgeschaltet', 'subscription.change': 'Benachrichtigungsauswahl geändert',
   'contribution.submit': 'Kollegenbeitrag eingereicht', 'contribution.edit': 'Kollegenbeitrag geändert', 'contribution.delete': 'Kollegenbeitrag in den Papierkorb verschoben', 'contribution.restore': 'Kollegenbeitrag wiederhergestellt', 'contribution.purge': 'Kollegenbeitrag endgültig entfernt', 'contribution.take_over': 'Kollegenbeitrag übernommen',
   'submission.create': 'Steckbrief hochgeladen', 'submission.replace': 'Steckbrief ersetzt', 'submission.delete': 'Steckbrief in den Papierkorb verschoben', 'submission.restore': 'Steckbrief wiederhergestellt', 'submission.purge': 'Steckbrief endgültig entfernt', 'submission.take_over': 'Steckbrief übernommen', 'submission.file': 'Steckbrief geöffnet', 'submission.published_file': 'Veröffentlichten Steckbrief geöffnet',
-  'image.upload': 'Bild hochgeladen', 'image.view': 'Bild geöffnet',
+  'image.upload': 'Bild hochgeladen', 'image.view': 'Bild geöffnet', 'editor_pdf.upload': 'PDF hochgeladen', 'editor_pdf.view': 'PDF geöffnet',
   'photo_set.create': 'Fotoeinreichung angelegt', 'photo_set.view': 'Fotoeinreichung geöffnet', 'photo_set.resume_check': 'Fotoeinreichung auf vorhandene Bilder geprüft', 'photo_set.submit': 'Fotoeinreichung gesendet und Bildrechte bestätigt', 'photo_set.review': 'Fotoeinreichung gesichtet', 'photo_set.cancel': 'Fotoeinreichung verworfen',
   'photo.upload': 'Foto hochgeladen', 'photo.upload_duplicate': 'Doppelten Foto-Upload übersprungen', 'photo.publish': 'Foto übernommen', 'photo.reject': 'Foto abgelehnt', 'photo.original': 'Fotooriginal heruntergeladen', 'photo.delete': 'Foto gelöscht', 'photo.restore': 'Foto wiederhergestellt', 'photo.purge': 'Fotodatei entfernt', 'photo.date_edit': 'Aufnahmedatum geändert', 'photo.filename_repair': 'Dateinamen technisch korrigiert', 'photo.issue_copy': 'Fotolibrary-Bild für Redaktion kopiert', 'photo.picker_search': 'Freigegebene Fotos gesucht', 'photo.cover_select': 'Foto als Albumtitelbild gewählt',
   'photo_album.create': 'Fotoalbum angelegt', 'photo_album.notification_created': 'Benachrichtigung für Albumfreigabe vorgemerkt', 'photo_album.visit': 'Fotoalbum besucht', 'photo_album.search': 'Fotoalben gesucht', 'photo_album.zip': 'Fotoalbum als ZIP heruntergeladen', 'photo_album.edit': 'Fotoalbum bearbeitet', 'photo_album.cover_reset': 'Albumtitelbild zurückgesetzt', 'photo_album.delete': 'Fotoalbum gelöscht', 'photo_album.restore': 'Fotoalbum wiederhergestellt',
@@ -386,6 +387,7 @@ function objectLabel(row) {
   if (row.objectType === 'contribution') return row.objectTitle ? `Kollegenbeitrag: ${row.objectTitle}` : 'Kollegenbeitrag';
   if (row.objectType === 'submission') return row.objectTitle ? `Steckbrief: ${row.objectTitle}` : `Steckbrief ${row.objectId}`;
   if (row.objectType === 'image') return 'Redaktionsbild';
+  if (row.objectType === 'editor_pdf') return row.objectTitle || row.fileName ? `Redaktions-PDF: ${row.objectTitle || row.fileName}` : 'Redaktions-PDF';
   if (row.objectType === 'photo') return `Foto ${row.objectId}`;
   if (row.objectType === 'photo_set') return row.objectTitle ? `Fotoeinreichung: ${row.objectTitle}` : `Fotoeinreichung ${row.objectId}`;
   if (row.objectType === 'photo_album') return row.objectTitle ? `Fotoalbum: ${row.objectTitle}` : `Fotoalbum ${row.objectId}`;
@@ -420,6 +422,7 @@ function objectHref(row) {
   }
   if (row.objectType === 'template') return `${base}editor/templates/`;
   if (row.objectType === 'image' && /^[0-9a-f-]{36}$/.test(row.imageName || '')) return `${base}editor-images/${row.imageName}`;
+  if (row.objectType === 'editor_pdf' && /^[0-9a-f-]{36}$/.test(row.imageName || '')) return `${base}editor-files/${row.imageName}`;
   if (row.objectType === 'page') {
     const pages = { home: '', updates: 'updates/', issues: 'issues/', stats: 'stats/', audit: 'audit/', editor: 'editor/', 'editor.issues': 'editor/issues/', 'editor.templates': 'editor/templates/', submissions: 'submissions/', photos: 'photos/', 'photos.mine': 'photos/mine', 'photos.review': 'photos/review' };
     if (Object.hasOwn(pages, id)) return `${base}${pages[id]}`;

@@ -188,8 +188,9 @@ CREATE TABLE IF NOT EXISTS issue_contributions (
 CREATE TABLE IF NOT EXISTS editor_images (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
   stored_name CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
-  media_type ENUM('image/jpeg', 'image/png', 'image/webp') NOT NULL,
+  media_type ENUM('image/jpeg', 'image/png', 'image/webp', 'application/pdf') NOT NULL,
   byte_size INT UNSIGNED NOT NULL,
+  file_name VARCHAR(200) NULL,
   uploaded_by CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
   source_photo_id INT UNSIGNED NULL,
   uploaded_at DATETIME(6) NOT NULL DEFAULT (UTC_TIMESTAMP(6))
