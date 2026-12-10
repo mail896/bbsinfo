@@ -67,6 +67,12 @@ export async function removeSubmissionFile(root, storedName) {
   await unlink(join(validateSubmissionRoot(root), storedName));
 }
 
+// For final deletions: a file that is already gone counts as removed.
+export async function removeSubmissionFileIfPresent(root, storedName) {
+  try { await removeSubmissionFile(root, storedName); }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
 export async function getSubmissionFile(root, storedName) {
   if (!storedNamePattern.test(storedName)) throw new Error('Ungültiger Dateiname.');
   const path = join(validateSubmissionRoot(root), storedName);

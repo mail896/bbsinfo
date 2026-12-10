@@ -8,7 +8,7 @@ import { openArchiveStore } from './archive-store.mjs';
 import { openCmsStore, normalizeAuditFilters, editorPdfFileName } from './cms-store.mjs';
 import { createAuditGapMarker } from './audit-gap-marker.mjs';
 import { checkAuditCapacity } from './audit-capacity.mjs';
-import { getSubmissionFile, parseSubmission, removeSubmissionFile, saveSubmissionFile, validateSubmissionRoot } from './submission-files.mjs';
+import { getSubmissionFile, parseSubmission, removeSubmissionFile, removeSubmissionFileIfPresent, saveSubmissionFile, validateSubmissionRoot } from './submission-files.mjs';
 import { readMailConfig, sendIssueNotice, sendDigestTest, sendCollegiumIssue, colleagueDeliveryEnabled, subscriberDeliveryEnabled, subscriberRecipientAllowed, TEST_RECIPIENT } from './mail.mjs';
 import { dailyCutoffUtc, deliverVerifiedUpdates, isDailyMailWindow, isWeeklyMailWindow } from './notification-service.mjs';
 import { createIdmGroupVerifier, readIdmCredentials } from './idm-eligibility.mjs';
@@ -258,10 +258,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
   if (cmsStore?.expiredPhotoFiles && photoRoot) setImmediate(() => { void prunePhotoFiles(cmsStore, photoRoot).catch(() => process.stderr.write('BBS Info: Fotobereinigung beim Start fehlgeschlagen.\n')); });
   const retentionTimer = setInterval(() => {
     if (cmsStore?.prunePersonalStatsData) void cmsStore.prunePersonalStatsData().catch(() => process.stderr.write('BBS Info: Statistikdatenbereinigung fehlgeschlagen.\n'));
-    if (cmsStore?.pruneTrash && submissionRoot) void cmsStore.pruneTrash(async (name) => {
-      try { await removeSubmissionFile(submissionRoot, name); }
-      catch (error) { if (error.code !== 'ENOENT') throw error; }
-    }).catch(() => process.stderr.write('BBS Info: Papierkorbbereinigung fehlgeschlagen.\n'));
+    if (cmsStore?.pruneTrash && submissionRoot) void cmsStore.pruneTrash((name) => removeSubmissionFileIfPresent(submissionRoot, name)).catch(() => process.stderr.write('BBS Info: Papierkorbbereinigung fehlgeschlagen.\n'));
     if (cmsStore?.expiredPhotoFiles && photoRoot) void prunePhotoFiles(cmsStore, photoRoot).catch(() => process.stderr.write('BBS Info: Fotobereinigung fehlgeschlagen.\n'));
   }, 24 * 60 * 60 * 1000);
   retentionTimer.unref();
@@ -424,7 +421,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
       const photosAvailable = cmsStore && photoRoot;
       const photoRoute = photosAvailable && path.startsWith(`${base}photos/`);
       const cmsGet = cmsStore && (photoRoute || [base + 'updates/', base + 'notifications/', base + 'issues/', base + 'search/', base + 'contributions/', base + 'trash/', base + 'editor/', base + 'editor/issues/', base + 'editor/issue-sources', base + 'editor/templates/', base + 'editor/settings/', base + 'editor/digest/', base + 'audit/', base + 'audit/export.csv', base + 'stats/'].includes(path) || updateDetailMatch || issueMatch || issuePdfMatch || issueMailMatch || issueEditMatch || (submissionsAvailable && (path === `${base}submissions/` || submissionFileMatch || trashFileMatch || mediaMatch || mediaInlineMatch || mediaPageMatch)) || (imagesAvailable && (editorImageMatch || editorFileMatch)));
-      const cmsPost = cmsStore && (photoRoute || [base + 'notifications/save', base + 'contributions/save', base + 'contributions/delete', base + 'editor/contributions/delete', base + 'trash/restore', base + 'trash/purge-issue', base + 'editor/drafts', base + 'editor/update', base + 'editor/publish', base + 'editor/delete-update', base + 'editor/issues/create-publish', base + 'editor/issues/publish', base + 'editor/issues/delete', base + 'editor/issues/delete-draft', base + 'editor/templates/save', base + 'editor/settings/save', base + 'editor/settings/editors/add', base + 'editor/settings/editors/remove', base + 'editor/digest/send-test'].includes(path) || issueMailMatch || issueMailTestMatch || issueEditMatch || (imagesAvailable && (path === `${base}editor/images/upload` || path === `${base}editor/files/upload`)) || (submissionsAvailable && [base + 'submissions/upload', base + 'submissions/replace', base + 'submissions/delete', base + 'editor/submissions/delete', base + 'submissions/take-over'].includes(path)));
+      const cmsPost = cmsStore && (photoRoute || [base + 'notifications/save', base + 'contributions/save', base + 'contributions/delete', base + 'editor/contributions/delete', base + 'trash/restore', base + 'trash/purge-issue', base + 'trash/purge-submission', base + 'editor/drafts', base + 'editor/update', base + 'editor/publish', base + 'editor/delete-update', base + 'editor/issues/create-publish', base + 'editor/issues/publish', base + 'editor/issues/delete', base + 'editor/issues/delete-draft', base + 'editor/templates/save', base + 'editor/settings/save', base + 'editor/settings/editors/add', base + 'editor/settings/editors/remove', base + 'editor/digest/send-test'].includes(path) || issueMailMatch || issueMailTestMatch || issueEditMatch || (imagesAvailable && (path === `${base}editor/images/upload` || path === `${base}editor/files/upload`)) || (submissionsAvailable && [base + 'submissions/upload', base + 'submissions/replace', base + 'submissions/delete', base + 'editor/submissions/delete', base + 'submissions/take-over'].includes(path)));
       if (((path === base || (archiveStore && (path === archivePath || pdfMatch || thumbnailMatch)) || cmsGet) && (req.method === 'GET' || req.method === 'HEAD')) || (cmsPost && req.method === 'POST')) {
         const sid = c[sessionCookie];
         const session = sessions.get(sid);
@@ -828,6 +825,13 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
               if (!(await cmsStore.restoreTrash(identity.uuid, kind, id, identity.editor))) return send(404, page('Nicht gefunden', '<section><h1>Dieser Eintrag ist nicht mehr wiederherstellbar.</h1></section>'));
               return redirect(identity.editor ? `${base}editor/settings/?tab=trash` : `${base}trash/`, 'Inhalt wiederhergestellt.');
             }
+            if (path === `${base}trash/purge-submission`) {
+              if (!identity.editor || !submissionRoot) return denyProtectedAccess(identity, 'editor');
+              const id = form.get('id');
+              if (!/^[1-9][0-9]{0,9}$/.test(id || '') || form.get('confirm') !== id) return send(400, page('Bestätigung fehlt', '<section><h1>Bitte die endgültige Löschung bestätigen.</h1></section>'));
+              if (!(await cmsStore.purgeTrashedSubmission(identity.uuid, id, (name) => removeSubmissionFileIfPresent(submissionRoot, name)))) return send(404, page('Nicht gefunden', '<section><h1>Dieser Steckbrief ist nicht mehr im Papierkorb.</h1></section>'));
+              return redirect(`${base}editor/settings/?tab=trash`, 'Steckbrief endgültig gelöscht.');
+            }
             if (path === `${base}trash/purge-issue`) {
               if (!identity.editor) return denyProtectedAccess(identity, 'editor');
               const id = form.get('id');
@@ -938,7 +942,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
             if (path === `${base}editor/update`) {
               if (!/^[1-9][0-9]{0,9}$/.test(form.get('id') || '')) return send(400, page('Ungültiges Update', '<section><h1>Ungültiges Update</h1></section>'));
               let edited;
-              try { const body = submittedBody(form, 20000); edited = await cmsStore.editUpdate(identity.uuid, form.get('id'), form.get('title'), body.plain, form.get('mode'), body.html); }
+              try { const body = submittedBody(form, 20000); edited = await cmsStore.editUpdate(identity.uuid, form.get('id'), form.get('title'), body.plain, form.get('mode'), body.html, form.get('submissionsShown') === '1' ? form.getAll('keepSubmissionId') : null); }
               catch (error) { if (/außerhalb|fehlen|Ungültige Änderung|Formatierter Text|Text fehlt|stimmt nicht/.test(error.message)) return send(400, page('Ungültige Änderung', '<section><h1>Bitte Titel und Text prüfen.</h1></section>')); throw error; }
               if (!edited) return send(404, page('Update nicht gefunden', '<section><h1>Update nicht gefunden oder Status geändert</h1></section>'));
               return redirect(`${base}editor/`, 'Beitrag geändert.');
@@ -1046,10 +1050,7 @@ if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.me
     if (submissionRoot) validateSubmissionRoot(submissionRoot);
     if (cmsStore && submissionRoot) {
       try {
-        await cmsStore.pruneTrash(async (name) => {
-          try { await removeSubmissionFile(submissionRoot, name); }
-          catch (error) { if (error.code !== 'ENOENT') throw error; }
-        });
+        await cmsStore.pruneTrash((name) => removeSubmissionFileIfPresent(submissionRoot, name));
       } catch { process.stderr.write('BBS Info: Papierkorbbereinigung beim Start fehlgeschlagen.\n'); }
     }
     const editorImageRoot = process.env.BBSINFO_EDITOR_IMAGE_ROOT || null;

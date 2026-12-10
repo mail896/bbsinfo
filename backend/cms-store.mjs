@@ -439,7 +439,7 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       const pageCount = Math.max(1, Math.min(2000, Math.ceil(Number(counts[0]?.count || 0) / size)));
       const rows = await pool.query(`${queries[kind]} LIMIT ${size + 1} OFFSET ${(page - 1) * size}`);
       const items = rows.slice(0, size);
-      if (kind === 'updates' && items.length) {
+      if ((kind === 'updates' || kind === 'updateDrafts') && items.length) {
         const attachments = await pool.query(`SELECT us.update_id AS updateId, s.id, s.title FROM update_submissions us JOIN submissions s ON s.id = us.submission_id WHERE us.update_id IN (${items.map(() => '?').join(',')}) ORDER BY us.update_id, us.position`, items.map((row) => row.id));
         const byUpdate = new Map(items.map((row) => [row.id, []]));
         for (const item of attachments) byUpdate.get(item.updateId)?.push({ id: item.id, title: item.title });
@@ -509,17 +509,29 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
         return id;
       });
     },
-    async editUpdate(actor, updateId, title, body, mode, bodyHtml = null) {
+    // keepSubmissionIds: null leaves attached profile sheets untouched; an array keeps exactly those and detaches the rest.
+    async editUpdate(actor, updateId, title, body, mode, bodyHtml = null, keepSubmissionIds = null) {
       const uuid = validActor(actor);
       const id = validUpdateId(updateId);
       const content = validText(title, body, bodyHtml);
       if (!['draft_edit', 'published_edit'].includes(mode)) throw new Error('Ungültige Änderung.');
+      if (keepSubmissionIds !== null && (!Array.isArray(keepSubmissionIds) || keepSubmissionIds.length > 20)) throw new Error('Ungültige Änderung.');
+      const keep = keepSubmissionIds === null ? null : keepSubmissionIds.map(validUpdateId);
       return transact(async (conn) => {
         const rows = await conn.query('SELECT title, body, body_html AS bodyHtml, status FROM updates WHERE id = ? AND deleted_at IS NULL FOR UPDATE', [id]);
         if (rows.length !== 1 || rows[0].status !== (mode === 'draft_edit' ? 'draft' : 'published')) return false;
-        if (rows[0].title === content.title && rows[0].body === content.body && rows[0].bodyHtml === content.bodyHtml) return true;
-        await conn.query('UPDATE updates SET title = ?, body = ?, body_html = ?, updated_by = ?, updated_at = UTC_TIMESTAMP(6) WHERE id = ?', [content.title, content.body, content.bodyHtml, uuid, id]);
+        let detached = [];
+        if (keep !== null) {
+          const attached = (await conn.query('SELECT submission_id AS submissionId FROM update_submissions WHERE update_id = ? FOR UPDATE', [id])).map((row) => Number(row.submissionId));
+          if (keep.some((submissionId) => !attached.includes(submissionId))) throw new Error('Ungültige Änderung.');
+          detached = attached.filter((submissionId) => !keep.includes(submissionId));
+          if (detached.length) await conn.query(`DELETE FROM update_submissions WHERE update_id = ? AND submission_id IN (${detached.map(() => '?').join(',')})`, [id, ...detached]);
+        }
+        const textChanged = rows[0].title !== content.title || rows[0].body !== content.body || rows[0].bodyHtml !== content.bodyHtml;
+        if (!textChanged && !detached.length) return true;
+        if (textChanged) await conn.query('UPDATE updates SET title = ?, body = ?, body_html = ?, updated_by = ?, updated_at = UTC_TIMESTAMP(6) WHERE id = ?', [content.title, content.body, content.bodyHtml, uuid, id]);
         await audit(conn, uuid, mode === 'draft_edit' ? 'update.edit' : 'update.published_edit', 'update', id, content.title);
+        for (const submissionId of detached) await audit(conn, uuid, 'submission.detach', 'submission', submissionId, content.title);
         return true;
       });
     },
@@ -961,7 +973,7 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
       return pool.query("SELECT id, title, note, media_type AS mediaType, byte_size AS byteSize, status, DATE_FORMAT(created_at, '%d.%m.%Y %H:%i') AS createdAt FROM submissions WHERE owner_uuid = ? AND deleted_at IS NULL ORDER BY id DESC LIMIT 100", [validActor(actor)]);
     },
     async listAllSubmissions() {
-      return pool.query("SELECT s.id, s.owner_uuid AS ownerUuid, p.display_name AS ownerName, s.title, s.note, s.media_type AS mediaType, s.byte_size AS byteSize, s.status, DATE_FORMAT(s.created_at, '%d.%m.%Y %H:%i') AS createdAt FROM submissions s LEFT JOIN iserv_identities p ON p.user_uuid = s.owner_uuid WHERE s.deleted_at IS NULL ORDER BY s.id DESC LIMIT 100");
+      return pool.query("SELECT s.id, s.owner_uuid AS ownerUuid, p.display_name AS ownerName, s.title, s.note, s.media_type AS mediaType, s.byte_size AS byteSize, s.status, DATE_FORMAT(s.created_at, '%d.%m.%Y %H:%i') AS createdAt, EXISTS(SELECT 1 FROM update_submissions us WHERE us.submission_id = s.id) AS inUpdate, EXISTS(SELECT 1 FROM issue_submissions isu WHERE isu.submission_id = s.id) AS inIssue FROM submissions s LEFT JOIN iserv_identities p ON p.user_uuid = s.owner_uuid WHERE s.deleted_at IS NULL ORDER BY s.id DESC LIMIT 100");
     },
     async listTakenOverSubmissions() {
       return pool.query("SELECT s.id, s.title, s.owner_uuid AS ownerUuid, p.display_name AS ownerName, (EXISTS(SELECT 1 FROM update_submissions us WHERE us.submission_id = s.id) OR EXISTS(SELECT 1 FROM issue_submissions isu WHERE isu.submission_id = s.id)) AS linked FROM submissions s LEFT JOIN iserv_identities p ON p.user_uuid = s.owner_uuid WHERE s.status = 'taken_over' AND s.deleted_at IS NULL ORDER BY s.id DESC LIMIT 100");
@@ -1055,6 +1067,22 @@ export function createCmsStore(pool, { auditGapMarker = null } = {}) {
         const rows = await conn.query('SELECT title, number, status FROM issues WHERE id = ? AND deleted_at > UTC_TIMESTAMP(6) - INTERVAL 30 DAY FOR UPDATE', [id]);
         if (rows.length !== 1) return false;
         await purgeIssue(conn, id, rows[0], uuid);
+        return true;
+      }, true);
+    },
+    // Immediate final deletion of a profile sheet from the editors' trash; the file is removed only after the locked re-check.
+    async purgeTrashedSubmission(actor, submissionId, removeFile) {
+      const uuid = validActor(actor);
+      const id = validUpdateId(submissionId);
+      if (typeof removeFile !== 'function') throw new Error('Dateibereinigung fehlt.');
+      return transact(async (conn) => {
+        const rows = await conn.query('SELECT title, stored_name AS storedName FROM submissions WHERE id = ? AND deleted_at IS NOT NULL FOR UPDATE', [id]);
+        if (rows.length !== 1) return false;
+        const linked = await conn.query('SELECT (EXISTS(SELECT 1 FROM update_submissions WHERE submission_id = ?) OR EXISTS(SELECT 1 FROM issue_submissions WHERE submission_id = ?)) AS used', [id, id]);
+        if (Number(linked[0]?.used || 0) !== 0) return false;
+        await removeFile(rows[0].storedName);
+        await conn.query('DELETE FROM submissions WHERE id = ?', [id]);
+        await audit(conn, uuid, 'submission.purge', 'submission', id, rows[0].title);
         return true;
       }, true);
     },

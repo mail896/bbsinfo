@@ -387,3 +387,67 @@ test('Readiness verlangt die Migration für Redaktions-PDFs', async () => {
   await assert.rejects(createCmsStore(pool(4)).ready(), /Datenbankspalten fehlen/);
   await createCmsStore(pool(5)).ready();
 });
+
+test('Beitrag bearbeiten nimmt abgewählte Steckbriefe heraus, ohne fremde Zuordnungen zuzulassen', async () => {
+  const run = async (keep, attached = [3, 5]) => {
+    const statements = [];
+    const connection = {
+      async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+      async query(sql, params) {
+        statements.push({ sql, params });
+        if (sql.startsWith('SELECT title, body, body_html')) return [{ title: 'Eintritt', body: 'Text', bodyHtml: null, status: 'published' }];
+        if (sql.startsWith('SELECT submission_id AS submissionId FROM update_submissions')) return attached.map((submissionId) => ({ submissionId }));
+        return { affectedRows: 1 };
+      },
+    };
+    const store = createCmsStore({ async getConnection() { return connection; } });
+    const result = await store.editUpdate(actor, 14, 'Eintritt', 'Text', 'published_edit', null, keep);
+    return { result, statements };
+  };
+  const detach = await run(['5']);
+  assert.equal(detach.result, true);
+  const removed = detach.statements.find(({ sql }) => sql.startsWith('DELETE FROM update_submissions'));
+  assert.deepEqual(removed.params, [14, 3]);
+  assert.ok(!detach.statements.some(({ sql }) => sql.startsWith('UPDATE updates')), 'Text unverändert bleibt unangetastet');
+  const audits = detach.statements.filter(({ sql }) => sql.startsWith('INSERT INTO audit_events')).map(({ params }) => params[1]);
+  assert.deepEqual(audits, ['update.published_edit', 'submission.detach']);
+  const untouched = await run(null);
+  assert.ok(!untouched.statements.some(({ sql }) => sql.includes('update_submissions')), 'ohne Auswahl keine Zuordnungsabfrage');
+  const unchanged = await run(['3', '5']);
+  assert.ok(!unchanged.statements.some(({ sql }) => sql.startsWith('DELETE') || sql.startsWith('INSERT INTO audit_events')));
+  await assert.rejects(run(['9']), /Ungültige Änderung/);
+  await assert.rejects(run(Array.from({ length: 21 }, (_, i) => String(i + 1))), /Ungültige Änderung/);
+});
+
+test('Steckbrief im Papierkorb wird sofort endgültig gelöscht, verknüpfte nie', async () => {
+  const run = async ({ trashed = true, used = 0, failRemove = false } = {}) => {
+    const statements = [];
+    const removed = [];
+    let rolledBack = false;
+    const connection = {
+      async beginTransaction() {}, async commit() {}, async rollback() { rolledBack = true; }, release() {},
+      async query(sql, params) {
+        statements.push({ sql, params });
+        if (sql.startsWith('SELECT title, stored_name')) return trashed ? [{ title: 'Test', storedName: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' }] : [];
+        if (sql.startsWith('SELECT (EXISTS')) return [{ used }];
+        return { affectedRows: 1, insertId: 1 };
+      },
+    };
+    const store = createCmsStore({ async getConnection() { return connection; } });
+    const result = await store.purgeTrashedSubmission(actor, 7, async (name) => { if (failRemove) throw new Error('EIO'); removed.push(name); });
+    return { result, statements, removed, rolledBack };
+  };
+  const ok = await run();
+  assert.equal(ok.result, true);
+  assert.deepEqual(ok.removed, ['eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee']);
+  assert.ok(ok.statements.some(({ sql, params }) => sql === 'DELETE FROM submissions WHERE id = ?' && params[0] === 7));
+  assert.ok(ok.statements.some(({ sql, params }) => sql.startsWith('INSERT INTO audit_events') && params[1] === 'submission.purge'));
+  assert.match(ok.statements[0].sql, /deleted_at IS NOT NULL FOR UPDATE/);
+  for (const options of [{ trashed: false }, { used: 1 }]) {
+    const blocked = await run(options);
+    assert.equal(blocked.result, false);
+    assert.deepEqual(blocked.removed, []);
+    assert.ok(!blocked.statements.some(({ sql }) => sql.startsWith('DELETE')));
+  }
+  await assert.rejects(run({ failRemove: true }));
+});
