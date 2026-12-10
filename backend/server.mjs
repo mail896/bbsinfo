@@ -37,6 +37,16 @@ const publicAssets = new Map([
 ]);
 const sessionCookie = '__Secure-bbsinfo-session';
 const transactionCookie = '__Secure-bbsinfo-transaction';
+
+// Target after login: only GET pages of BBS Info on this origin, never the login flow itself and never another host.
+export function safeReturnPath(value) {
+  if (typeof value !== 'string' || !value || value.length > 512 || value.includes('//') || /[\\\u0000-\u001f\u007f]/.test(value)) return null;
+  let parsed;
+  try { parsed = new URL(value, origin); } catch { return null; }
+  const target = parsed.pathname + parsed.search;
+  if (parsed.origin !== origin || target !== value || !parsed.pathname.startsWith('/bbsinfo/') || parsed.pathname.startsWith('/bbsinfo/oidc/') || parsed.pathname === '/bbsinfo/') return null;
+  return target;
+}
 const token = () => randomBytes(32).toString('hex');
 const cookie = (name, value, age, path = base) => `${name}=${value}; Path=${path}; Max-Age=${age}; Secure; HttpOnly; SameSite=Lax`;
 const sameToken = (a, b) => typeof a === 'string' && /^[a-f0-9]{64}$/.test(a) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -323,7 +333,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
           const auth = await getProvider();
           const transaction = await auth.begin();
           const tid = token();
-          transactions.set(tid, { ...transaction, expires: now() + 300000 });
+          transactions.set(tid, { pending: transaction, returnPath: safeReturnPath(url.searchParams.get('next')), expires: now() + 300000 });
           res.setHeader('Set-Cookie', cookie(transactionCookie, tid, 300, `${base}oidc/`));
           return redirect(transaction.url);
         } catch (error) {
@@ -346,7 +356,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
         try {
           const auth = await getProvider();
           loginStage = 'oidc';
-          const result = await auth.complete(new URL(path + url.search, origin), tx);
+          const result = await auth.complete(new URL(path + url.search, origin), tx.pending);
           loginStage = 'identity';
           const identity = await withEditorGrant(identityFromInfo(result.info, config));
           if (!identity) {
@@ -371,7 +381,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
           sessions.delete(c[sessionCookie]);
           sessions.set(sid, { ...result, identity, recordedName: cmsStore ? identity.name : null, recordedEmail: cmsStore ? identity.email : null, csrf: token(), expires });
           res.setHeader('Set-Cookie', [cookie(transactionCookie, '', 0, `${base}oidc/`), cookie(sessionCookie, sid, Math.max(1, Math.floor((expires - now()) / 1000)))]);
-          return redirect(base);
+          return redirect(tx.returnPath || base);
         } catch (error) {
           const phase = ['token', 'userinfo'].includes(error?.step) ? error.step : loginStage;
           const oauth = knownOAuthError(error);
@@ -425,7 +435,7 @@ export function createApp({ settings, getProvider, archiveStore = null, cmsStore
       if (((path === base || (archiveStore && (path === archivePath || pdfMatch || thumbnailMatch)) || cmsGet) && (req.method === 'GET' || req.method === 'HEAD')) || (cmsPost && req.method === 'POST')) {
         const sid = c[sessionCookie];
         const session = sessions.get(sid);
-        if (!session || session.expires <= now()) return send(path === base ? 200 : 401, landing(sid ? 'Sitzung abgelaufen. Bitte erneut anmelden.' : 'Bitte mit IServ anmelden.'));
+        if (!session || session.expires <= now()) return send(path === base ? 200 : 401, landing(sid ? 'Sitzung abgelaufen. Bitte erneut anmelden.' : 'Bitte mit IServ anmelden.', req.method === 'POST' ? '' : safeReturnPath(path + url.search) || ''));
         try {
           const identity = await refreshIdentity(session, sid);
           if (!identity || sessions.get(sid) !== session) {

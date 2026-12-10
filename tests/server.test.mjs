@@ -4,7 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createApp, currentSchoolYear, readSettings } from '../backend/server.mjs';
+import { createApp, currentSchoolYear, readSettings, safeReturnPath } from '../backend/server.mjs';
 import { issueNotice, digestNotice, readMailConfig, sendIssueNotice, sendDigestTest, TEST_RECIPIENT } from '../backend/mail.mjs';
 import { renderIssuePdf } from '../backend/issue-pdf.mjs';
 import { defaultAppSettings } from '../backend/app-settings.mjs';
@@ -128,6 +128,32 @@ async function login(fixture) {
   const callback = await request(fixture.base, '/bbsinfo/oidc/callback?code=ok&state=s', { headers: { cookie: tx } });
   return callback.headers.getSetCookie().find((value) => value.startsWith('__Secure-bbsinfo-session=')).split(';')[0];
 }
+
+test('Rücksprung nach der Anmeldung führt nur zu BBS-Info-Seiten auf diesem Server', () => {
+  for (const ok of ['/bbsinfo/issues/93', '/bbsinfo/updates/14', '/bbsinfo/search/?q=Elternabend', '/bbsinfo/issues/93.pdf']) assert.equal(safeReturnPath(ok), ok);
+  for (const bad of [null, '', '/', '/bbsinfo/', '/bbsinfo/oidc/login', '/bbsinfo/oidc/callback?code=x', '//evil.example/bbsinfo/', 'https://evil.example/bbsinfo/issues/93', '/bbsinfo/../stats/', '/bbsinfo/%2e%2e/x', '/bbsinfo\\evil', '/\\evil.example', '/bbsinfo/issues/93#x', '/bbsinfo/a\nb', '/klassentools/', `/bbsinfo/${'x'.repeat(600)}`, 'javascript:alert(1)']) {
+    assert.equal(safeReturnPath(bad), null, String(bad));
+  }
+});
+
+test('Link aus der Mail führt nach der IServ-Anmeldung direkt zur Ausgabe', async () => {
+  const fixture = await setup(null, fakeCmsStore());
+  try {
+    const anonymous = await request(fixture.base, '/bbsinfo/issues/93');
+    assert.equal(anonymous.status, 401);
+    const html = await anonymous.text();
+    assert.match(html, /href="\/bbsinfo\/oidc\/login\?next=%2Fbbsinfo%2Fissues%2F93"/);
+    const finish = async (next) => {
+      const start = await request(fixture.base, `/bbsinfo/oidc/login${next === undefined ? '' : `?next=${encodeURIComponent(next)}`}`);
+      const tx = start.headers.getSetCookie()[0].split(';')[0];
+      return (await request(fixture.base, '/bbsinfo/oidc/callback?code=ok&state=s', { headers: { cookie: tx } })).headers.get('location');
+    };
+    assert.equal(await finish('/bbsinfo/issues/93'), '/bbsinfo/issues/93');
+    assert.equal(await finish(undefined), '/bbsinfo/');
+    for (const bad of ['https://evil.example/', '//evil.example/x', '/bbsinfo/oidc/login', '/bbsinfo/../x']) assert.equal(await finish(bad), '/bbsinfo/', bad);
+    assert.doesNotMatch(await (await request(fixture.base, '/bbsinfo/')).text(), /next=/, 'Startseite braucht keinen Rücksprung');
+  } finally { await new Promise((resolve) => fixture.app.close(resolve)); }
+});
 
 function fakeCmsStore() {
   const events = [];
